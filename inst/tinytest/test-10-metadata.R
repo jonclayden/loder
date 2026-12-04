@@ -39,3 +39,16 @@ expect_equal(Encoding(text), "latin1")
 
 # Invalid (zero) pHYs values are ignored rather than producing infinite values
 expect_null(attr(readPng("zero-phys.png"), "asp"))
+
+# Uncompressed size for palette images is based on the stored indices, and the print method returns invisibly
+metadata <- inspectPng(file.path(path, "basn3p04.png"))
+expect_stdout(print(metadata), "4-bit palette indices (uncompressed data size 512 B", fixed=TRUE)
+output <- capture.output(result <- withVisible(print(metadata)))
+expect_identical(result$value, metadata)
+expect_false(result$visible)
+
+# Pixel dimensions and resolution are printed in array order (height x width), like the image dimensions
+temp <- tempfile()
+metadata <- inspectPng(writePng(readPng(file.path(path,"basn0g08.png")), temp, dpi=c(25.4,50.8)))
+expect_equal(attr(metadata,"dpi"), c(25.4,50.8))
+expect_stdout(print(metadata), "Pixel dimensions are 0.5 x 1 mm (50.8 x 25.4 dpi)", fixed=TRUE)

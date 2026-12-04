@@ -29,7 +29,9 @@ LodePNG can handle a wide variety of subformats and bit depths, but the
 output of this function is currently standardised to an integer-mode array
 with 8-bit range, i.e. between 0 and 255. Attributes specifying the
 background colour, spatial resolution and/or aspect ratio are attached to
-the result if this information is stored with the image.
+the result if this information is stored with the image. Note that the
+\code{dpi} and \code{pixdim} attributes give the resolution along the x
+(width) axis first, which is the second dimension of the array.
 }
 \examples{
 path <- system.file("extdata", "pngsuite", package="loder")

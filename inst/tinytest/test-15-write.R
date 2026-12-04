@@ -109,3 +109,13 @@ expect_error(writePng(image, temp, dpi="72"), "numeric")
 expect_error(writePng(image, temp, asp=0), "positive")
 expect_error(writePng(image, temp, asp=c(1,2)), "length")
 expect_error(writePng(image, temp, asp=1e10), "range")
+
+# File names and compression levels are validated
+expect_error(writePng(image, character(0)), "File name")
+expect_error(writePng(image, NA_character_), "File name")
+expect_error(writePng(image, temp, compression=9), "Compression")
+expect_error(writePng(image, temp, compression=-1), "Compression")
+expect_error(writePng(image, temp, compression=4.5), "Compression")
+expect_error(writePng(image, temp, compression="4"), "Compression")
+expect_error(writePng(image, temp, compression=c(1,2)), "Compression")
+expect_error(writePng(image, file.path(tempdir(),"nosuchdir","image.png")), "nosuchdir")

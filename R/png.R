@@ -22,7 +22,7 @@
 #' @export
 inspectPng <- function (file)
 {
-    .Call(C_read_png, path.expand(file), FALSE)
+    .Call(C_read_png, .checkFile(file), FALSE)
 }
 
 #' @rdname inspectPng
@@ -31,19 +31,29 @@ print.lodermeta <- function (x, ...)
 {
     size <- function (n) switch(which(n>=c(2^30,2^20,2^10,0))[1], paste(round(n/(2^30),2),"GiB"), paste(round(n/(2^20),2),"MiB"), paste(round(n/(2^10),2),"kiB"), paste(n,"B"))
     
+    palette <- attr(x, "palette")
     channelString <- switch(attr(x,"channels"), "grey", "grey + alpha", "RGB", "RGB + alpha")
+    if (!is.null(palette))
+        channelString <- paste0(channelString, " (palette of ", palette, " colours)")
+    
+    # Palette images store one index per pixel, and rows are padded to a whole number of bytes
+    fileChannels <- if (is.null(palette)) attr(x,"channels") else 1L
+    totalBytes <- attr(x,"height") * ceiling(attr(x,"width") * fileChannels * attr(x,"bitdepth") / 8)
+    depthString <- paste0(attr(x,"bitdepth"), "-bit ", if (is.null(palette)) "samples" else "palette indices")
+    
     textLength <- length(attr(x, "text"))
     textNames <- names(attr(x, "text"))
     textString <- paste0("- ", textLength, ifelse(is.null(textNames) || all(textNames==""), " unnamed", " named"), " text chunk", ifelse(textLength==1,"","s"))
-    totalBytes <- attr(x,"width") * attr(x,"height") * attr(x,"channels") * attr(x,"bitdepth") / 8
+    
+    # Dimensions are reported in the same order as the array, i.e. height x width
     lines <- c(paste0("PNG file: ", as.character(x)),
-               paste0("- ", attr(x,"height"), " x ", attr(x,"width"), " pixels, ", ifelse(attr(x,"interlaced"),"interlaced, ",""), channelString, ifelse(attr(x,"palette")>0,paste(" (palette of",attr(x,"palette"),"colours)"))),
-               paste0("- ", attr(x,"bitdepth"), " bpp (uncompressed data size ", size(totalBytes), "; file size is ", size(attr(x,"filesize")), ")"))
+               paste0("- ", attr(x,"height"), " x ", attr(x,"width"), " pixels, ", ifelse(attr(x,"interlaced"),"interlaced, ",""), channelString),
+               paste0("- ", depthString, " (uncompressed data size ", size(totalBytes), "; file size is ", size(attr(x,"filesize")), ")"))
     
     if (!is.null(attr(x, "background")))
         lines <- c(lines, paste("- Background colour is", attr(x,"background")))
     if (!is.null(attr(x, "pixdim")))
-        lines <- c(lines, paste0("- Pixel dimensions are ", signif(attr(x,"pixdim")[1],3), " x ", signif(attr(x,"pixdim")[2],3), " mm (", round(attr(x,"dpi")[1],2), " x ", round(attr(x,"dpi")[2],2), " dpi)"))
+        lines <- c(lines, paste0("- Pixel dimensions are ", signif(attr(x,"pixdim")[2],3), " x ", signif(attr(x,"pixdim")[1],3), " mm (", round(attr(x,"dpi")[2],2), " x ", round(attr(x,"dpi")[1],2), " dpi)"))
     else if (!is.null(attr(x, "asp")))
         lines <- c(lines, paste("- Aspect ratio is", signif(attr(x,"asp"),3), ": 1"))
     if (textLength > 0)
@@ -51,6 +61,7 @@ print.lodermeta <- function (x, ...)
     
     cat(paste(lines, collapse="\n"))
     cat("\n")
+    invisible(x)
 }
 
 #' Read a PNG file
@@ -62,7 +73,9 @@ print.lodermeta <- function (x, ...)
 #' output of this function is currently standardised to an integer-mode array
 #' with 8-bit range, i.e. between 0 and 255. Attributes specifying the
 #' background colour, spatial resolution and/or aspect ratio are attached to
-#' the result if this information is stored with the image.
+#' the result if this information is stored with the image. Note that the
+#' \code{dpi} and \code{pixdim} attributes give the resolution along the x
+#' (width) axis first, which is the second dimension of the array.
 #' 
 #' @param file A character string giving the file name to read from.
 #' @param x An object of class \code{"loder"}.
@@ -85,7 +98,7 @@ print.lodermeta <- function (x, ...)
 #' @export
 readPng <- function (file)
 {
-    .Call(C_read_png, path.expand(file), TRUE)
+    .Call(C_read_png, .checkFile(file), TRUE)
 }
 
 #' @rdname readPng
@@ -94,6 +107,7 @@ print.loder <- function (x, ...)
 {
     dim <- dim(x)
     cat(paste0("PNG image array: ", dim[1], " x ", dim[2], " pixels, ", switch(dim[3], "grey", "grey + alpha", "RGB", "RGB + alpha"), "\n"))
+    invisible(x)
 }
 
 #' Write a PNG file
@@ -117,8 +131,8 @@ print.loder <- function (x, ...)
 #'     background colour, in any form accepted by \code{\link{col2rgb}}, such
 #'     as a colour name or hexadecimal string. Any alpha component is ignored.}
 #'   \item{\code{dpi}}{A positive numeric 2-vector giving the dots-per-inch
-#'     resolution of the image in each dimension. A single value is used for
-#'     both dimensions.}
+#'     resolution of the image along the x (width) and y (height) axes, in
+#'     that order. A single value is used for both.}
 #'   \item{\code{asp}}{A positive number giving the aspect ratio of the image.
 #'     Ignored if \code{dpi} is present.}
 #'   \item{\code{text}}{A character vector (possibly named) of text strings to
@@ -144,6 +158,10 @@ print.loder <- function (x, ...)
 #' @export
 writePng <- function (image, file, ..., compression = 4L, interlace = FALSE)
 {
+    file <- .checkFile(file)
+    if (!is.numeric(compression) || length(compression) != 1L || !isTRUE(compression %in% 0:6))
+        stop("Compression level must be a single integer between 0 and 6")
+    
     image <- structure(image, ...)
 
     # Standardise the background colour to the "#RRGGBB" form expected by the C code
@@ -174,6 +192,14 @@ writePng <- function (image, file, ..., compression = 4L, interlace = FALSE)
         attr(image, "text") <- structure(enc2utf8(values), names=latin1Keys)
     }
     
-    .Call(C_write_png, image, path.expand(file), as.integer(compression), interlace)
+    .Call(C_write_png, image, file, as.integer(compression), isTRUE(as.logical(interlace)))
     invisible(file)
+}
+
+# Check that a file name is a single, non-missing string, and expand any tilde
+.checkFile <- function (file)
+{
+    if (!is.character(file) || length(file) != 1L || is.na(file) || !nzchar(file))
+        stop("File name must be a single, non-missing, non-empty string")
+    path.expand(file)
 }

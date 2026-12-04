@@ -11,16 +11,39 @@
 // Conversion factor for DPI to pixels per metre
 #define INCHES_PER_METRE (1.0 / 0.0254)
 
-// Predefined compression levels
-// Elements are block type, use LZ77, window size, minimum LZ77 length, threshold length to stop searching, use lazy matching
-// Last three elements are for custom hooks and are not used here
-const LodePNGCompressSettings level0 = { 0, 0,  2048, 3,  16, 0, 0, 0, 0 };  // No compression
-const LodePNGCompressSettings level1 = { 1, 1,   256, 3,  32, 1, 0, 0, 0 };  // Fixed Huffman tree, small window
-const LodePNGCompressSettings level2 = { 1, 1,  1024, 3,  64, 1, 0, 0, 0 };  // Fixed Huffman tree, medium window
-const LodePNGCompressSettings level3 = { 2, 1,  1024, 3,  64, 1, 0, 0, 0 };  // Dynamic tree, medium window
-const LodePNGCompressSettings level4 = { 2, 1,  2048, 3, 128, 1, 0, 0, 0 };  // LodePNG defaults
-const LodePNGCompressSettings level5 = { 2, 1,  8192, 3, 128, 1, 0, 0, 0 };  // Dynamic tree, large window
-const LodePNGCompressSettings level6 = { 2, 1, 32768, 3, 258, 1, 0, 0, 0 };  // Maximum compression
+// Predefined compression levels, applied on top of LodePNG's default settings
+typedef struct {
+    unsigned btype;         // Block type (0 = uncompressed, 1 = fixed Huffman tree, 2 = dynamic Huffman tree)
+    unsigned use_lz77;      // Whether to use LZ77
+    unsigned windowsize;    // LZ77 window size, a power of two <= 32768
+    unsigned nicematch;     // Threshold match length at which to stop searching
+    unsigned lazymatching;  // Whether to use lazy matching
+} compression_level;
+
+static const compression_level compression_levels[] = {
+    { 0, 0,  2048,  16, 0 },    // 0: No compression
+    { 1, 1,   256,  32, 1 },    // 1: Fixed Huffman tree, small window
+    { 1, 1,  1024,  64, 1 },    // 2: Fixed Huffman tree, medium window
+    { 2, 1,  1024,  64, 1 },    // 3: Dynamic tree, medium window
+    { 2, 1,  2048, 128, 1 },    // 4: LodePNG defaults
+    { 2, 1,  8192, 128, 1 },    // 5: Dynamic tree, large window
+    { 2, 1, 32768, 258, 1 }     // 6: Maximum compression
+};
+
+static void set_compression_level (LodePNGCompressSettings *settings, const int level)
+{
+    const int n_levels = (int) (sizeof(compression_levels) / sizeof(compression_level));
+    if (level < 0 || level >= n_levels)
+        Rf_error("Compression level must be between 0 and %d", n_levels - 1);
+    
+    const compression_level *values = &compression_levels[level];
+    settings->btype = values->btype;
+    settings->use_lz77 = values->use_lz77;
+    settings->windowsize = values->windowsize;
+    settings->minmatch = 3;
+    settings->nicematch = values->nicematch;
+    settings->lazymatching = values->lazymatching;
+}
 
 // Rescale a colour component at the specified bit depth to 8 bits, using the same arithmetic as LodePNG
 static unsigned rescale_to_8bit (unsigned value, const unsigned bitdepth)
@@ -143,6 +166,15 @@ static Rboolean get_positive_attrib (SEXP object, const char *name, double *valu
     return TRUE;
 }
 
+// Extract a file name from an R object, translating it to the native encoding for use with fopen() (tilde expansion
+// is done on the R side)
+static const char * get_filename (SEXP file)
+{
+    if (!Rf_isString(file) || Rf_length(file) != 1 || STRING_ELT(file,0) == NA_STRING)
+        Rf_error("File name must be a single, non-missing string");
+    return Rf_translateChar(STRING_ELT(file,0));
+}
+
 // Round a value for storage in a pHYs chunk field, which the PNG specification limits to 2^31-1
 static unsigned to_phys_value (const double value, const char *name)
 {
@@ -168,15 +200,15 @@ static SEXP read_png_body (void *ptr)
     size_t png_size;
     
     // Read the file into memory
-    const char *filename = CHAR(STRING_ELT(args->file, 0));
+    const char *filename = get_filename(args->file);
     error = lodepng_load_file(&args->resources.png, &png_size, filename);
     if (error)
-        Rf_error("LodePNG error: %s\n", lodepng_error_text(error));
+        Rf_error("Failed to read \"%s\": %s", filename, lodepng_error_text(error));
     
     // Read basic metadata from the image blob
     error = lodepng_inspect(&width, &height, state, args->resources.png, png_size);
     if (error)
-        Rf_error("LodePNG error: %s\n", lodepng_error_text(error));
+        Rf_error("Failed to read \"%s\": %s", filename, lodepng_error_text(error));
     
     // Figure out the number of channels
     switch (info->color.colortype)
@@ -199,7 +231,7 @@ static SEXP read_png_body (void *ptr)
         break;
         
         default:
-        Rf_error("Unexpected colour type");
+        Rf_error("Failed to read \"%s\": unexpected colour type", filename);
     }
     
     SEXP image, dim, class, asp, dpi, pixdim, text_keys, text_vals;
@@ -211,7 +243,7 @@ static SEXP read_png_body (void *ptr)
     state->info_raw.bitdepth = 8;
     error = lodepng_decode(&args->resources.data, &width, &height, state, args->resources.png, png_size);
     if (error)
-        Rf_error("LodePNG error: %s\n", lodepng_error_text(error));
+        Rf_error("Failed to read \"%s\": %s", filename, lodepng_error_text(error));
     
     // The encoded data is no longer needed
     free(args->resources.png);
@@ -371,6 +403,8 @@ static SEXP write_png_body (void *ptr)
     SEXP image_ = args->image;
     unsigned width, height, channels;
     
+    const char *filename = get_filename(args->file);
+    
     // Read the image dimensions from the source object
     SEXP dim = Rf_getAttrib(image_, R_DimSymbol);
     if (Rf_isNull(dim))
@@ -528,33 +562,23 @@ static SEXP write_png_body (void *ptr)
                 error = lodepng_add_itext(&state->info_png, key, "", "", CHAR(string));
             
             if (error)
-                Rf_error("LodePNG error: %s\n", lodepng_error_text(error));
+                Rf_error("Failed to store text chunk: %s", lodepng_error_text(error));
         }
     }
     
     state->info_png.interlace_method = args->interlace;
     
-    switch (args->compression_level)
-    {
-        case 0: state->encoder.zlibsettings = level0; break;
-        case 1: state->encoder.zlibsettings = level1; break;
-        case 2: state->encoder.zlibsettings = level2; break;
-        case 3: state->encoder.zlibsettings = level3; break;
-        case 4: state->encoder.zlibsettings = level4; break;
-        case 5: state->encoder.zlibsettings = level5; break;
-        case 6: state->encoder.zlibsettings = level6; break;
-    }
+    set_compression_level(&state->encoder.zlibsettings, args->compression_level);
     
     // Encode the data in memory
-    const char *filename = CHAR(STRING_ELT(args->file, 0));
     error = lodepng_encode(&args->resources.png, &png_size, data, width, height, state);
     if (error)
-        Rf_error("LodePNG error: %s\n", lodepng_error_text(error));
+        Rf_error("Failed to encode image: %s", lodepng_error_text(error));
     
     // Save to file
     error = lodepng_save_file(args->resources.png, png_size, filename);
     if (error)
-        Rf_error("LodePNG error: %s\n", lodepng_error_text(error));
+        Rf_error("Failed to write \"%s\": %s", filename, lodepng_error_text(error));
     
     UNPROTECT(1);
     return R_NilValue;

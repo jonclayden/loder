@@ -38,3 +38,22 @@ expect_error(readPng(file.path(path,"xs1n0g01.png")))
 expect_error(readPng(file.path(path,"xs2n0g01.png")))
 expect_error(readPng(file.path(path,"xs4n0g01.png")))
 expect_error(readPng(file.path(path,"xs7n0g01.png")))
+
+# File names must be single strings, and errors mention the file concerned
+expect_error(readPng(character(0)), "File name")
+expect_error(readPng(NA_character_), "File name")
+expect_error(readPng(c("a.png","b.png")), "File name")
+expect_error(inspectPng(1), "File name")
+expect_error(readPng(file.path(path,"nosuchfile.png")), "nosuchfile.png", fixed=TRUE)
+expect_error(readPng(file.path(path,"xcrn0g04.png")), "xcrn0g04.png", fixed=TRUE)
+
+# Non-ASCII file names work, where the native encoding can represent them
+name <- file.path(tempdir(), "café.png")
+if (!is.na(iconv(name, "UTF-8", "")))
+    expect_equal(readPng(writePng(readPng(file.path(path,"basn0g08.png")), name))[16,16,], 15L)
+
+# The print method returns its argument invisibly
+image <- readPng(file.path(path,"basn0g08.png"))
+output <- capture.output(result <- withVisible(print(image)))
+expect_identical(result$value, image)
+expect_false(result$visible)
