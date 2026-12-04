@@ -97,6 +97,29 @@ static unsigned char quantise (const double value, const double min, const doubl
         return (unsigned char) scaled;
 }
 
+// Resources allocated on the C heap, which must be released even if an R error occurs
+typedef struct {
+    LodePNGState state;
+    unsigned char *png;
+    unsigned char *data;
+} png_resources;
+
+static void init_resources (png_resources *resources)
+{
+    lodepng_state_init(&resources->state);
+    resources->png = NULL;
+    resources->data = NULL;
+}
+
+static void cleanup_resources (void *ptr)
+{
+    png_resources *resources = (png_resources *) ptr;
+    lodepng_state_cleanup(&resources->state);
+    free(resources->png);
+    free(resources->data);
+    resources->png = resources->data = NULL;
+}
+
 // Retrieve a numeric attribute of length 1 or max_length, whose values must be finite and positive, into the values
 // array, recycling a single value if necessary. Returns FALSE if the attribute is not set
 static Rboolean get_positive_attrib (SEXP object, const char *name, double *values, const R_xlen_t max_length)
@@ -129,37 +152,34 @@ static unsigned to_phys_value (const double value, const char *name)
     return (unsigned) rounded;
 }
 
-SEXP read_png (SEXP file_, SEXP require_data_)
+typedef struct {
+    png_resources resources;
+    SEXP file;
+    Rboolean require_data;
+} read_args;
+
+static SEXP read_png_body (void *ptr)
 {
-    const Rboolean require_data = (Rf_asLogical(require_data_) == TRUE);
+    read_args *args = (read_args *) ptr;
+    LodePNGState *state = &args->resources.state;
+    const LodePNGInfo *info = &state->info_png;
     unsigned error;
     unsigned width, height, channels = 0;
-    unsigned char *png = NULL, *data = NULL;
     size_t png_size;
-    LodePNGState state;
-    
-    // Initialise the state object
-    lodepng_state_init(&state);
     
     // Read the file into memory
-    const char *filename = CHAR(STRING_ELT(file_, 0));
-    error = lodepng_load_file(&png, &png_size, filename);
+    const char *filename = CHAR(STRING_ELT(args->file, 0));
+    error = lodepng_load_file(&args->resources.png, &png_size, filename);
     if (error)
-    {
-        free(png);
         Rf_error("LodePNG error: %s\n", lodepng_error_text(error));
-    }
     
     // Read basic metadata from the image blob
-    error = lodepng_inspect(&width, &height, &state, png, png_size);
+    error = lodepng_inspect(&width, &height, state, args->resources.png, png_size);
     if (error)
-    {
-        free(png);
         Rf_error("LodePNG error: %s\n", lodepng_error_text(error));
-    }
     
     // Figure out the number of channels
-    switch (state.info_png.color.colortype)
+    switch (info->color.colortype)
     {
         case LCT_GREY:
         channels = 1;
@@ -182,24 +202,23 @@ SEXP read_png (SEXP file_, SEXP require_data_)
         Rf_error("Unexpected colour type");
     }
     
-    // Allocate memory for the final image
-    R_len_t length;
     SEXP image, dim, class, asp, dpi, pixdim, text_keys, text_vals;
     char background[8] = "";
-    length = (R_len_t) width * height * channels;
+    const R_xlen_t length = (R_xlen_t) width * height * channels;
     
     // Set the required colour type and bit depth, and decode the blob
-    state.info_raw.colortype = (state.info_png.color.colortype == LCT_PALETTE ? LCT_RGBA : state.info_png.color.colortype);
-    state.info_raw.bitdepth = 8;
-    error = lodepng_decode(&data, &width, &height, &state, png, png_size);
-    free(png);
+    state->info_raw.colortype = (info->color.colortype == LCT_PALETTE ? LCT_RGBA : info->color.colortype);
+    state->info_raw.bitdepth = 8;
+    error = lodepng_decode(&args->resources.data, &width, &height, state, args->resources.png, png_size);
     if (error)
-    {
-        free(data);
         Rf_error("LodePNG error: %s\n", lodepng_error_text(error));
-    }
     
-    if (require_data)
+    // The encoded data is no longer needed
+    free(args->resources.png);
+    args->resources.png = NULL;
+    const unsigned char *data = args->resources.data;
+    
+    if (args->require_data)
     {
         // LodePNG returns pixel data with dimensions reversed relative to R, so we need to correct it back
         PROTECT(image = Rf_allocVector(INTSXP,length));
@@ -245,21 +264,21 @@ SEXP read_png (SEXP file_, SEXP require_data_)
     else
     {
         // We don't need the data, so just return the input vector with attributes
-        PROTECT(image = Rf_duplicate(file_));
+        PROTECT(image = Rf_duplicate(args->file));
         
         // Set the object class and other basic attributes
         Rf_setAttrib(image, R_ClassSymbol, PROTECT(Rf_mkString("lodermeta")));
         Rf_setAttrib(image, Rf_install("width"), PROTECT(Rf_ScalarInteger(width)));
         Rf_setAttrib(image, Rf_install("height"), PROTECT(Rf_ScalarInteger(height)));
         Rf_setAttrib(image, Rf_install("channels"), PROTECT(Rf_ScalarInteger(channels)));
-        Rf_setAttrib(image, Rf_install("bitdepth"), PROTECT(Rf_ScalarInteger(state.info_png.color.bitdepth)));
+        Rf_setAttrib(image, Rf_install("bitdepth"), PROTECT(Rf_ScalarInteger(info->color.bitdepth)));
         Rf_setAttrib(image, Rf_install("filesize"), PROTECT(Rf_ScalarReal((double) png_size)));
-        Rf_setAttrib(image, Rf_install("interlaced"), PROTECT(Rf_ScalarLogical(state.info_png.interlace_method)));
+        Rf_setAttrib(image, Rf_install("interlaced"), PROTECT(Rf_ScalarLogical(info->interlace_method)));
         
         // If a palette is used, capture the number of colours
-        if (state.info_png.color.colortype == LCT_PALETTE)
+        if (info->color.colortype == LCT_PALETTE)
         {
-            Rf_setAttrib(image, Rf_install("palette"), PROTECT(Rf_ScalarInteger((int) state.info_png.color.palettesize)));
+            Rf_setAttrib(image, Rf_install("palette"), PROTECT(Rf_ScalarInteger((int) info->color.palettesize)));
             UNPROTECT(1);
         }
         
@@ -267,19 +286,19 @@ SEXP read_png (SEXP file_, SEXP require_data_)
     }
     
     // If a background colour is defined in the file, convert it to a hex code and store it
-    if (state.info_png.background_defined && background_to_hex(background, sizeof(background), &state.info_png))
+    if (info->background_defined && background_to_hex(background, sizeof(background), info))
     {
         Rf_setAttrib(image, Rf_install("background"), PROTECT(Rf_mkString(background)));
         UNPROTECT(1);
     }
 
     // Set the aspect ratio or DPI/pixel size if available (zero values are invalid, and ignored)
-    if (state.info_png.phys_defined && state.info_png.phys_x > 0 && state.info_png.phys_y > 0)
+    if (info->phys_defined && info->phys_x > 0 && info->phys_y > 0)
     {
-        if (state.info_png.phys_unit == 0)
+        if (info->phys_unit == 0)
         {
             PROTECT(asp = Rf_allocVector(REALSXP,1));
-            *REAL(asp) = (double) state.info_png.phys_y / (double) state.info_png.phys_x;
+            *REAL(asp) = (double) info->phys_y / (double) info->phys_x;
             Rf_setAttrib(image, Rf_install("asp"), asp);
             UNPROTECT(1);
         }
@@ -287,10 +306,10 @@ SEXP read_png (SEXP file_, SEXP require_data_)
         {
             PROTECT(dpi = Rf_allocVector(REALSXP,2));
             PROTECT(pixdim = Rf_allocVector(REALSXP,2));
-            REAL(dpi)[0] = (double) state.info_png.phys_x / INCHES_PER_METRE;
-            REAL(dpi)[1] = (double) state.info_png.phys_y / INCHES_PER_METRE;
-            REAL(pixdim)[0] = 1000.0 / (double) state.info_png.phys_x;
-            REAL(pixdim)[1] = 1000.0 / (double) state.info_png.phys_y;
+            REAL(dpi)[0] = (double) info->phys_x / INCHES_PER_METRE;
+            REAL(dpi)[1] = (double) info->phys_y / INCHES_PER_METRE;
+            REAL(pixdim)[0] = 1000.0 / (double) info->phys_x;
+            REAL(pixdim)[1] = 1000.0 / (double) info->phys_y;
             Rf_setAttrib(image, Rf_install("dpi"), dpi);
             Rf_setAttrib(image, Rf_install("pixdim"), pixdim);
             Rf_setAttrib(image, Rf_install("pixunits"), PROTECT(Rf_mkString("mm")));
@@ -301,7 +320,7 @@ SEXP read_png (SEXP file_, SEXP require_data_)
     // Convert text chunks. Per the PNG specification, all keywords and tEXt/zTXt strings are Latin-1, while iTXt
     // strings are UTF-8. Keywords are used as names; the translated keywords and language tags of iTXt chunks are not
     // currently returned
-    const size_t n_itext = state.info_png.itext_num, n_text = state.info_png.text_num;
+    const size_t n_itext = info->itext_num, n_text = info->text_num;
     if (n_itext + n_text > 0)
     {
         PROTECT(text_keys = Rf_allocVector(STRSXP, (R_xlen_t) (n_itext + n_text)));
@@ -309,13 +328,13 @@ SEXP read_png (SEXP file_, SEXP require_data_)
         
         for (size_t i=0; i<n_itext; i++)
         {
-            SET_STRING_ELT(text_keys, i, Rf_mkCharCE(state.info_png.itext_keys[i], CE_LATIN1));
-            SET_STRING_ELT(text_vals, i, Rf_mkCharCE(state.info_png.itext_strings[i], CE_UTF8));
+            SET_STRING_ELT(text_keys, i, Rf_mkCharCE(info->itext_keys[i], CE_LATIN1));
+            SET_STRING_ELT(text_vals, i, Rf_mkCharCE(info->itext_strings[i], CE_UTF8));
         }
         for (size_t i=0; i<n_text; i++)
         {
-            SET_STRING_ELT(text_keys, n_itext+i, Rf_mkCharCE(state.info_png.text_keys[i], CE_LATIN1));
-            SET_STRING_ELT(text_vals, n_itext+i, Rf_mkCharCE(state.info_png.text_strings[i], CE_LATIN1));
+            SET_STRING_ELT(text_keys, n_itext+i, Rf_mkCharCE(info->text_keys[i], CE_LATIN1));
+            SET_STRING_ELT(text_vals, n_itext+i, Rf_mkCharCE(info->text_strings[i], CE_LATIN1));
         }
         
         Rf_setAttrib(text_vals, R_NamesSymbol, text_keys);
@@ -323,18 +342,33 @@ SEXP read_png (SEXP file_, SEXP require_data_)
         UNPROTECT(2);
     }
     
-    // Tidy up
-    lodepng_state_cleanup(&state);
-    free(data);
-    
     UNPROTECT(1);
     return image;
 }
 
-SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace_)
+SEXP read_png (SEXP file_, SEXP require_data_)
 {
-    const int compression_level = Rf_asInteger(compression_level_);
-    const Rboolean interlace = (Rf_asLogical(interlace_) == TRUE);
+    // All the work is done by read_png_body(), with C heap memory freed afterwards whether or not an error occurs
+    read_args args;
+    args.file = file_;
+    args.require_data = (Rf_asLogical(require_data_) == TRUE);
+    init_resources(&args.resources);
+    return R_ExecWithCleanup(read_png_body, &args, cleanup_resources, &args.resources);
+}
+
+typedef struct {
+    png_resources resources;
+    SEXP image;
+    SEXP file;
+    int compression_level;
+    Rboolean interlace;
+} write_args;
+
+static SEXP write_png_body (void *ptr)
+{
+    write_args *args = (write_args *) ptr;
+    LodePNGState *state = &args->resources.state;
+    SEXP image_ = args->image;
     unsigned width, height, channels;
     
     // Read the image dimensions from the source object
@@ -363,7 +397,7 @@ SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace
     image_ptr = REAL(image);
     
     double min = R_PosInf, max = R_NegInf;
-    R_len_t length = (R_len_t) width * height * channels;
+    const R_xlen_t length = (R_xlen_t) width * height * channels;
     
     // Check for a range attribute, or calculate from data
     SEXP range = Rf_getAttrib(image_, Rf_install("range"));
@@ -386,7 +420,7 @@ SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace
     else
     {
         // Missing and infinite values are excluded from the range calculation
-        for (R_len_t l=0; l<length; l++)
+        for (R_xlen_t l=0; l<length; l++)
         {
             const double value = image_ptr[l];
             if (R_FINITE(value))
@@ -408,9 +442,8 @@ SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace
     
     const double range_width = max - min;
     unsigned error;
-    unsigned char *png = NULL, *data;
+    unsigned char *data;
     size_t png_size = (size_t) height * width * channels;
-    LodePNGState state;
     
     // Convert to final unsigned char form, quantising as necessary
     data = (unsigned char *) R_alloc(png_size, 1);
@@ -427,10 +460,16 @@ SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace
         }
     }
     
-    // Check for a background attribute, which must be of the form "#RRGGBB"
-    // This is done before initialising the state object so that an error doesn't leak memory
-    Rboolean background_defined = FALSE;
-    unsigned long background_value = 0;
+    // Set the final data representation
+    switch (channels)
+    {
+        case 1: state->info_raw.colortype = LCT_GREY;        break;
+        case 2: state->info_raw.colortype = LCT_GREY_ALPHA;  break;
+        case 3: state->info_raw.colortype = LCT_RGB;         break;
+        case 4: state->info_raw.colortype = LCT_RGBA;        break;
+    }
+    
+    // Check for a background attribute, which must be of the form "#RRGGBB", and attach it to the state if present
     SEXP background = Rf_getAttrib(image_, Rf_install("background"));
     if (!Rf_isNull(background))
     {
@@ -439,29 +478,11 @@ SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace
             background_string = CHAR(STRING_ELT(background,0));
         if (background_string == NULL || strlen(background_string) != 7 || background_string[0] != '#' || strspn(background_string+1, "0123456789abcdefABCDEF") != 6)
             Rf_error("Background colour must be a string of the form \"#RRGGBB\"");
-        background_value = strtoul(background_string+1, NULL, 16);
-        background_defined = TRUE;
-    }
-    
-    // Initialise the state object
-    lodepng_state_init(&state);
-    
-    // Set the final data representation
-    switch (channels)
-    {
-        case 1: state.info_raw.colortype = LCT_GREY;        break;
-        case 2: state.info_raw.colortype = LCT_GREY_ALPHA;  break;
-        case 3: state.info_raw.colortype = LCT_RGB;         break;
-        case 4: state.info_raw.colortype = LCT_RGBA;        break;
-    }
-    
-    // Attach the background colour, if any, to the state
-    if (background_defined)
-    {
-        state.info_png.background_defined = 1;
-        state.info_png.background_r = (unsigned) ((background_value & 0xff0000) >> 16);
-        state.info_png.background_g = (unsigned) ((background_value & 0x00ff00) >> 8);
-        state.info_png.background_b = (unsigned) (background_value & 0x0000ff);
+        const unsigned long background_value = strtoul(background_string+1, NULL, 16);
+        state->info_png.background_defined = 1;
+        state->info_png.background_r = (unsigned) ((background_value & 0xff0000) >> 16);
+        state->info_png.background_g = (unsigned) ((background_value & 0x00ff00) >> 8);
+        state->info_png.background_b = (unsigned) (background_value & 0x0000ff);
     }
     
     // Check for a DPI or aspect ratio attribute (in that order of preference)
@@ -469,19 +490,19 @@ SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace
     if (get_positive_attrib(image_, "dpi", phys_values, 2))
     {
         // Real units: convert DPI to pixels per metre
-        state.info_png.phys_defined = 1;
-        state.info_png.phys_unit = 1;
-        state.info_png.phys_x = to_phys_value(phys_values[0] * INCHES_PER_METRE, "dpi");
-        state.info_png.phys_y = to_phys_value(phys_values[1] * INCHES_PER_METRE, "dpi");
+        state->info_png.phys_defined = 1;
+        state->info_png.phys_unit = 1;
+        state->info_png.phys_x = to_phys_value(phys_values[0] * INCHES_PER_METRE, "dpi");
+        state->info_png.phys_y = to_phys_value(phys_values[1] * INCHES_PER_METRE, "dpi");
     }
     else if (get_positive_attrib(image_, "asp", phys_values, 1))
     {
         // Aspect ratio only: scale so that the larger value is 10^6, for precision
         const double scale = 1e6 / (phys_values[0] > 1.0 ? phys_values[0] : 1.0);
-        state.info_png.phys_defined = 1;
-        state.info_png.phys_unit = 0;
-        state.info_png.phys_x = to_phys_value(scale, "asp");
-        state.info_png.phys_y = to_phys_value(phys_values[0] * scale, "asp");
+        state->info_png.phys_defined = 1;
+        state->info_png.phys_unit = 0;
+        state->info_png.phys_x = to_phys_value(scale, "asp");
+        state->info_png.phys_y = to_phys_value(phys_values[0] * scale, "asp");
     }
     
     // Check for a text attribute. writePng() standardises this to a character vector of UTF-8 strings, named with
@@ -502,49 +523,53 @@ SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace
                 continue;
             
             if (is_ascii(CHAR(string)))
-                error = lodepng_add_text(&state.info_png, key, CHAR(string));
+                error = lodepng_add_text(&state->info_png, key, CHAR(string));
             else
-                error = lodepng_add_itext(&state.info_png, key, "", "", CHAR(string));
+                error = lodepng_add_itext(&state->info_png, key, "", "", CHAR(string));
             
             if (error)
-            {
-                lodepng_state_cleanup(&state);
                 Rf_error("LodePNG error: %s\n", lodepng_error_text(error));
-            }
         }
     }
     
-    state.info_png.interlace_method = interlace;
+    state->info_png.interlace_method = args->interlace;
     
-    switch (compression_level)
+    switch (args->compression_level)
     {
-        case 0: state.encoder.zlibsettings = level0; break;
-        case 1: state.encoder.zlibsettings = level1; break;
-        case 2: state.encoder.zlibsettings = level2; break;
-        case 3: state.encoder.zlibsettings = level3; break;
-        case 4: state.encoder.zlibsettings = level4; break;
-        case 5: state.encoder.zlibsettings = level5; break;
-        case 6: state.encoder.zlibsettings = level6; break;
+        case 0: state->encoder.zlibsettings = level0; break;
+        case 1: state->encoder.zlibsettings = level1; break;
+        case 2: state->encoder.zlibsettings = level2; break;
+        case 3: state->encoder.zlibsettings = level3; break;
+        case 4: state->encoder.zlibsettings = level4; break;
+        case 5: state->encoder.zlibsettings = level5; break;
+        case 6: state->encoder.zlibsettings = level6; break;
     }
     
     // Encode the data in memory
-    const char *filename = CHAR(STRING_ELT(file_, 0));
-    error = lodepng_encode(&png, &png_size, data, width, height, &state);
-    lodepng_state_cleanup(&state);
+    const char *filename = CHAR(STRING_ELT(args->file, 0));
+    error = lodepng_encode(&args->resources.png, &png_size, data, width, height, state);
     if (error)
-    {
-        free(png);
         Rf_error("LodePNG error: %s\n", lodepng_error_text(error));
-    }
     
     // Save to file
-    error = lodepng_save_file(png, png_size, filename);
-    free(png);
+    error = lodepng_save_file(args->resources.png, png_size, filename);
     if (error)
         Rf_error("LodePNG error: %s\n", lodepng_error_text(error));
     
     UNPROTECT(1);
     return R_NilValue;
+}
+
+SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace_)
+{
+    // All the work is done by write_png_body(), with C heap memory freed afterwards whether or not an error occurs
+    write_args args;
+    args.image = image_;
+    args.file = file_;
+    args.compression_level = Rf_asInteger(compression_level_);
+    args.interlace = (Rf_asLogical(interlace_) == TRUE);
+    init_resources(&args.resources);
+    return R_ExecWithCleanup(write_png_body, &args, cleanup_resources, &args.resources);
 }
 
 static R_CallMethodDef callMethods[] = {
