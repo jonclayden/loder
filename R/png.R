@@ -116,10 +116,11 @@ print.loder <- function (x, ...)
 #'   \item{\code{background}}{A single colour specification giving the
 #'     background colour, in any form accepted by \code{\link{col2rgb}}, such
 #'     as a colour name or hexadecimal string. Any alpha component is ignored.}
-#'   \item{\code{dpi}}{A numeric 2-vector giving the dots-per-inch resolution
-#'     of the image in each dimension.}
-#'   \item{\code{asp}}{The aspect ratio of the image. Ignored if \code{dpi} is
-#'     present and valid.}
+#'   \item{\code{dpi}}{A positive numeric 2-vector giving the dots-per-inch
+#'     resolution of the image in each dimension. A single value is used for
+#'     both dimensions.}
+#'   \item{\code{asp}}{A positive number giving the aspect ratio of the image.
+#'     Ignored if \code{dpi} is present.}
 #'   \item{\code{text}}{A character vector (possibly named) of text strings to
 #'     store in the file. Names are used as keywords, with \code{"Comment"}
 #'     used for unnamed elements; per the PNG specification, keywords must be

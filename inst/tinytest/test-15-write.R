@@ -93,3 +93,19 @@ expect_equal(attr(readPng(writePng(image,temp,text=c(Number=1))),"text"), c(Numb
 expect_error(writePng(image, temp, text=c("\u03a4\u03af\u03c4\u03bb\u03bf\u03c2"="x")), "Latin-1")
 expect_error(writePng(image, temp, text=structure("x",names=strrep("a",80))), "79")
 expect_error(writePng(image, temp, text=c(Key=NA)), "missing")
+
+# Resolution and aspect ratio attributes may be integer, and a single DPI value is recycled
+expect_equal(attr(readPng(writePng(image,temp,dpi=c(72L,72L))),"dpi"), c(72,72), tolerance=0.001)
+expect_equal(attr(readPng(writePng(image,temp,dpi=300)),"dpi"), c(300,300), tolerance=0.001)
+expect_equal(attr(readPng(writePng(image,temp,asp=2L)),"asp"), 2)
+expect_equal(attr(readPng(writePng(image,temp,asp=1/3)),"asp"), 1/3, tolerance=1e-6)
+
+# Invalid resolution and aspect ratio values are rejected
+expect_error(writePng(image, temp, dpi=c(72,0)), "positive")
+expect_error(writePng(image, temp, dpi=-72), "positive")
+expect_error(writePng(image, temp, dpi=c(72,NA)), "positive")
+expect_error(writePng(image, temp, dpi=c(1,2,3)), "length")
+expect_error(writePng(image, temp, dpi="72"), "numeric")
+expect_error(writePng(image, temp, asp=0), "positive")
+expect_error(writePng(image, temp, asp=c(1,2)), "length")
+expect_error(writePng(image, temp, asp=1e10), "range")

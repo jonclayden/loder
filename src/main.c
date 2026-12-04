@@ -8,6 +8,9 @@
 
 #include "lodepng.h"
 
+// Conversion factor for DPI to pixels per metre
+#define INCHES_PER_METRE (1.0 / 0.0254)
+
 // Predefined compression levels
 // Elements are block type, use LZ77, window size, minimum LZ77 length, threshold length to stop searching, use lazy matching
 // Last three elements are for custom hooks and are not used here
@@ -92,6 +95,38 @@ static unsigned char quantise (const double value, const double min, const doubl
         return 255;
     else
         return (unsigned char) scaled;
+}
+
+// Retrieve a numeric attribute of length 1 or max_length, whose values must be finite and positive, into the values
+// array, recycling a single value if necessary. Returns FALSE if the attribute is not set
+static Rboolean get_positive_attrib (SEXP object, const char *name, double *values, const R_xlen_t max_length)
+{
+    SEXP attrib = Rf_getAttrib(object, Rf_install(name));
+    if (Rf_isNull(attrib))
+        return FALSE;
+    
+    const R_xlen_t length = Rf_xlength(attrib);
+    if (!Rf_isNumeric(attrib) || (length != 1 && length != max_length))
+        Rf_error("The \"%s\" attribute must be a numeric vector of length %s", name, max_length == 1 ? "1" : "1 or 2");
+    
+    SEXP real_attrib = PROTECT(Rf_coerceVector(attrib, REALSXP));
+    for (R_xlen_t i=0; i<max_length; i++)
+    {
+        values[i] = REAL(real_attrib)[length == 1 ? 0 : i];
+        if (!R_FINITE(values[i]) || values[i] <= 0.0)
+            Rf_error("The \"%s\" attribute must contain only finite, positive values", name);
+    }
+    UNPROTECT(1);
+    return TRUE;
+}
+
+// Round a value for storage in a pHYs chunk field, which the PNG specification limits to 2^31-1
+static unsigned to_phys_value (const double value, const char *name)
+{
+    const double rounded = round(value);
+    if (rounded < 1.0 || rounded > 2147483647.0)
+        Rf_error("The \"%s\" attribute is outside the range that can be stored", name);
+    return (unsigned) rounded;
 }
 
 SEXP read_png (SEXP file_, SEXP require_data_)
@@ -238,8 +273,8 @@ SEXP read_png (SEXP file_, SEXP require_data_)
         UNPROTECT(1);
     }
 
-    // Set the aspect ratio or DPI/pixel size if available
-    if (state.info_png.phys_defined)
+    // Set the aspect ratio or DPI/pixel size if available (zero values are invalid, and ignored)
+    if (state.info_png.phys_defined && state.info_png.phys_x > 0 && state.info_png.phys_y > 0)
     {
         if (state.info_png.phys_unit == 0)
         {
@@ -252,8 +287,8 @@ SEXP read_png (SEXP file_, SEXP require_data_)
         {
             PROTECT(dpi = Rf_allocVector(REALSXP,2));
             PROTECT(pixdim = Rf_allocVector(REALSXP,2));
-            REAL(dpi)[0] = (double) state.info_png.phys_x / 39.3700787402;
-            REAL(dpi)[1] = (double) state.info_png.phys_y / 39.3700787402;
+            REAL(dpi)[0] = (double) state.info_png.phys_x / INCHES_PER_METRE;
+            REAL(dpi)[1] = (double) state.info_png.phys_y / INCHES_PER_METRE;
             REAL(pixdim)[0] = 1000.0 / (double) state.info_png.phys_x;
             REAL(pixdim)[1] = 1000.0 / (double) state.info_png.phys_y;
             Rf_setAttrib(image, Rf_install("dpi"), dpi);
@@ -430,23 +465,23 @@ SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace
     }
     
     // Check for a DPI or aspect ratio attribute (in that order of preference)
-    SEXP dpi = Rf_getAttrib(image_, Rf_install("dpi"));
-    SEXP asp = Rf_getAttrib(image_, Rf_install("asp"));
-    if (!Rf_isNull(dpi) && Rf_length(dpi) == 2)
+    double phys_values[2];
+    if (get_positive_attrib(image_, "dpi", phys_values, 2))
     {
         // Real units: convert DPI to pixels per metre
         state.info_png.phys_defined = 1;
         state.info_png.phys_unit = 1;
-        state.info_png.phys_x = (unsigned) round(REAL(dpi)[0] * 39.3700787402);
-        state.info_png.phys_y = (unsigned) round(REAL(dpi)[1] * 39.3700787402);
+        state.info_png.phys_x = to_phys_value(phys_values[0] * INCHES_PER_METRE, "dpi");
+        state.info_png.phys_y = to_phys_value(phys_values[1] * INCHES_PER_METRE, "dpi");
     }
-    else if (!Rf_isNull(asp))
+    else if (get_positive_attrib(image_, "asp", phys_values, 1))
     {
-        // Aspect ratio only: fix x size at 1000 and set y appropriately
+        // Aspect ratio only: scale so that the larger value is 10^6, for precision
+        const double scale = 1e6 / (phys_values[0] > 1.0 ? phys_values[0] : 1.0);
         state.info_png.phys_defined = 1;
         state.info_png.phys_unit = 0;
-        state.info_png.phys_x = 1000;
-        state.info_png.phys_y = (unsigned) round(*REAL(asp) * 1000.0);
+        state.info_png.phys_x = to_phys_value(scale, "asp");
+        state.info_png.phys_y = to_phys_value(phys_values[0] * scale, "asp");
     }
     
     // Check for a text attribute. writePng() standardises this to a character vector of UTF-8 strings, named with

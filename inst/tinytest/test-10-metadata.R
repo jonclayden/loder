@@ -36,3 +36,6 @@ expect_equal(names(attr(image,"text")), c("Title","Author","Copyright","Descript
 text <- attr(readPng("latin1-text.png"), "text")
 expect_equal(text, c(Title="Caf\u00e9 na\u00efve"))
 expect_equal(Encoding(text), "latin1")
+
+# Invalid (zero) pHYs values are ignored rather than producing infinite values
+expect_null(attr(readPng("zero-phys.png"), "asp"))
