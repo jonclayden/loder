@@ -65,6 +65,17 @@ static Rboolean background_to_hex (char *buffer, const size_t length, const Lode
     return TRUE;
 }
 
+// Check whether a string consists solely of ASCII characters
+static Rboolean is_ascii (const char *string)
+{
+    for (const unsigned char *ptr = (const unsigned char *) string; *ptr != '\0'; ptr++)
+    {
+        if (*ptr > 0x7F)
+            return FALSE;
+    }
+    return TRUE;
+}
+
 // Quantise a value to 8 bits given the window minimum and width. Missing values map to zero, and a zero-width window
 // becomes a threshold at the minimum
 static unsigned char quantise (const double value, const double min, const double range_width)
@@ -252,36 +263,24 @@ SEXP read_png (SEXP file_, SEXP require_data_)
         }
     }
     
-    // Convert text chunks
-    if (state.info_png.itext_num > 0)
+    // Convert text chunks. Per the PNG specification, all keywords and tEXt/zTXt strings are Latin-1, while iTXt
+    // strings are UTF-8. Keywords are used as names; the translated keywords and language tags of iTXt chunks are not
+    // currently returned
+    const size_t n_itext = state.info_png.itext_num, n_text = state.info_png.text_num;
+    if (n_itext + n_text > 0)
     {
-        PROTECT(text_keys = Rf_allocVector(STRSXP, state.info_png.itext_num + state.info_png.text_num));
-        PROTECT(text_vals = Rf_allocVector(STRSXP, state.info_png.itext_num + state.info_png.text_num));
+        PROTECT(text_keys = Rf_allocVector(STRSXP, (R_xlen_t) (n_itext + n_text)));
+        PROTECT(text_vals = Rf_allocVector(STRSXP, (R_xlen_t) (n_itext + n_text)));
         
-        for (size_t i=0; i<state.info_png.itext_num; i++)
+        for (size_t i=0; i<n_itext; i++)
         {
-            SET_STRING_ELT(text_keys, i, Rf_mkCharCE(state.info_png.itext_transkeys[i], CE_UTF8));
+            SET_STRING_ELT(text_keys, i, Rf_mkCharCE(state.info_png.itext_keys[i], CE_LATIN1));
             SET_STRING_ELT(text_vals, i, Rf_mkCharCE(state.info_png.itext_strings[i], CE_UTF8));
         }
-        for (size_t i=0; i<state.info_png.text_num; i++)
+        for (size_t i=0; i<n_text; i++)
         {
-            SET_STRING_ELT(text_keys, i+state.info_png.itext_num, Rf_mkChar(state.info_png.text_keys[i]));
-            SET_STRING_ELT(text_vals, i+state.info_png.itext_num, Rf_mkChar(state.info_png.text_strings[i]));
-        }
-        
-        Rf_setAttrib(text_vals, R_NamesSymbol, text_keys);
-        Rf_setAttrib(image, Rf_install("text"), text_vals);
-        UNPROTECT(2);
-    }
-    else if (state.info_png.text_num > 0)
-    {
-        PROTECT(text_keys = Rf_allocVector(STRSXP, state.info_png.text_num));
-        PROTECT(text_vals = Rf_allocVector(STRSXP, state.info_png.text_num));
-        
-        for (size_t i=0; i<state.info_png.text_num; i++)
-        {
-            SET_STRING_ELT(text_keys, i, Rf_mkChar(state.info_png.text_keys[i]));
-            SET_STRING_ELT(text_vals, i, Rf_mkChar(state.info_png.text_strings[i]));
+            SET_STRING_ELT(text_keys, n_itext+i, Rf_mkCharCE(state.info_png.text_keys[i], CE_LATIN1));
+            SET_STRING_ELT(text_vals, n_itext+i, Rf_mkCharCE(state.info_png.text_strings[i], CE_LATIN1));
         }
         
         Rf_setAttrib(text_vals, R_NamesSymbol, text_keys);
@@ -450,28 +449,32 @@ SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace
         state.info_png.phys_y = (unsigned) round(*REAL(asp) * 1000.0);
     }
     
-    // Check for a text attribute
+    // Check for a text attribute. writePng() standardises this to a character vector of UTF-8 strings, named with
+    // Latin-1 keywords. Pure ASCII strings are stored in tEXt/zTXt chunks, and anything else in iTXt chunks, which
+    // are explicitly UTF-8. Keyword lengths are checked by LodePNG during encoding
     SEXP text_vals = Rf_getAttrib(image_, Rf_install("text"));
-    if (!Rf_isNull(text_vals))
+    if (Rf_isString(text_vals))
     {
-        const int text_length = Rf_length(text_vals);
+        const R_xlen_t text_length = Rf_xlength(text_vals);
         SEXP text_keys = Rf_getAttrib(text_vals, R_NamesSymbol);
-        const Rboolean have_keys = !Rf_isNull(text_keys);
-        Rboolean warned = FALSE;
-        for (int i=0; i<text_length; i++)
+        const Rboolean have_keys = Rf_isString(text_keys);
+        for (R_xlen_t i=0; i<text_length; i++)
         {
+            const SEXP key_elt = have_keys ? STRING_ELT(text_keys,i) : NA_STRING;
+            const char *key = (key_elt == NA_STRING || CHAR(key_elt)[0] == '\0') ? "Comment" : CHAR(key_elt);
             const SEXP string = STRING_ELT(text_vals, i);
-            const cetype_t key_encoding = have_keys ? Rf_getCharCE(STRING_ELT(text_keys,i)) : CE_NATIVE;
-            const cetype_t string_encoding = Rf_getCharCE(string);
+            if (string == NA_STRING)
+                continue;
             
-            if (key_encoding == CE_NATIVE && string_encoding == CE_NATIVE)
-                lodepng_add_text(&state.info_png, have_keys ? CHAR(STRING_ELT(text_keys,i)) : "Comment", CHAR(string));
-            else if (key_encoding == CE_UTF8 || string_encoding == CE_UTF8)
-                lodepng_add_itext(&state.info_png, "Comment", "", have_keys ? CHAR(STRING_ELT(text_keys,i)) : "Comment", CHAR(string));
-            else if (!warned)
+            if (is_ascii(CHAR(string)))
+                error = lodepng_add_text(&state.info_png, key, CHAR(string));
+            else
+                error = lodepng_add_itext(&state.info_png, key, "", "", CHAR(string));
+            
+            if (error)
             {
-                Rf_warning("Text element with non-UTF-8 encoding ignored");
-                warned = TRUE;
+                lodepng_state_cleanup(&state);
+                Rf_error("LodePNG error: %s\n", lodepng_error_text(error));
             }
         }
     }

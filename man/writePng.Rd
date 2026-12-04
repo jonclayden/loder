@@ -47,8 +47,11 @@ the image.
   \item{\code{asp}}{The aspect ratio of the image. Ignored if \code{dpi} is
     present and valid.}
   \item{\code{text}}{A character vector (possibly named) of text strings to
-    store in the file. Only ASCII and UTF-8 encoded strings are currently
-    supported.}
+    store in the file. Names are used as keywords, with \code{"Comment"}
+    used for unnamed elements; per the PNG specification, keywords must be
+    representable in Latin-1 and be at most 79 bytes long. ASCII strings are
+    stored in compressed \code{zTXt} chunks, and any others in compressed,
+    UTF-8 \code{iTXt} chunks.}
 }
 Dimensions are always taken from the image, and cannot be modified here.
 }

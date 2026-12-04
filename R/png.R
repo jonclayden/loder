@@ -121,8 +121,11 @@ print.loder <- function (x, ...)
 #'   \item{\code{asp}}{The aspect ratio of the image. Ignored if \code{dpi} is
 #'     present and valid.}
 #'   \item{\code{text}}{A character vector (possibly named) of text strings to
-#'     store in the file. Only ASCII and UTF-8 encoded strings are currently
-#'     supported.}
+#'     store in the file. Names are used as keywords, with \code{"Comment"}
+#'     used for unnamed elements; per the PNG specification, keywords must be
+#'     representable in Latin-1 and be at most 79 bytes long. ASCII strings are
+#'     stored in compressed \code{zTXt} chunks, and any others in compressed,
+#'     UTF-8 \code{iTXt} chunks.}
 #' }
 #' Dimensions are always taken from the image, and cannot be modified here.
 #' 
@@ -152,6 +155,24 @@ writePng <- function (image, file, ..., compression = 4L, interlace = FALSE)
         attr(image, "background") <- sprintf("#%02X%02X%02X", rgb[1L], rgb[2L], rgb[3L])
     }
 
+    # Standardise text to UTF-8 values named with Latin-1 keywords, as expected by the C code
+    text <- attr(image, "text")
+    if (!is.null(text))
+    {
+        values <- as.character(text)
+        if (anyNA(values))
+            stop("Text values must not be missing")
+        keys <- names(text)
+        if (is.null(keys))
+            keys <- rep("Comment", length(values))
+        keys[is.na(keys) | keys == ""] <- "Comment"
+        latin1Keys <- iconv(enc2utf8(keys), "UTF-8", "latin1")
+        invalid <- is.na(latin1Keys) | nchar(latin1Keys, "bytes") > 79L
+        if (any(invalid))
+            stop("Text keywords must be representable in Latin-1 and at most 79 bytes long: ", paste0("\"", keys[invalid], "\"", collapse=", "), call.=FALSE)
+        attr(image, "text") <- structure(enc2utf8(values), names=latin1Keys)
+    }
+    
     .Call(C_write_png, image, path.expand(file), as.integer(compression), interlace)
     invisible(file)
 }
