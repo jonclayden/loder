@@ -71,7 +71,9 @@ print.lodermeta <- function (x, ...)
 #' The LodePNG library is used to read the PNG file at the specified path.
 #' LodePNG can handle a wide variety of subformats and bit depths, but the
 #' output of this function is currently standardised to an integer-mode array
-#' with 8-bit range, i.e. between 0 and 255. Attributes specifying the
+#' with 8-bit range, i.e. between 0 and 255, and \code{range} and (for images
+#' with an alpha channel) \code{alpharange} attributes are set to reflect
+#' this. Attributes specifying the
 #' background colour, spatial resolution and/or aspect ratio are attached to
 #' the result if this information is stored with the image. Note that the
 #' \code{dpi} and \code{pixdim} attributes give the resolution along the x
@@ -126,7 +128,13 @@ print.loder <- function (x, ...)
 #' \describe{
 #'   \item{\code{range}}{A numeric 2-vector giving the extremes of the
 #'     intensity window, i.e. the black and white points. Values outside this
-#'     range will be clipped.}
+#'     range will be clipped. If this is missing, the range is 0 to 1 for
+#'     logical images, and otherwise the range of the finite values in the
+#'     colour (i.e., non-alpha) channels. Missing values are written as 0.}
+#'   \item{\code{alpharange}}{A numeric 2-vector giving the values that
+#'     correspond to full transparency and full opacity in the alpha channel,
+#'     if there is one. Defaults to the value of \code{range}. This allows
+#'     the intensity window to be changed without affecting transparency.}
 #'   \item{\code{background}}{A single colour specification giving the
 #'     background colour, in any form accepted by \code{\link{col2rgb}}, such
 #'     as a colour name or hexadecimal string. Any alpha component is ignored.}

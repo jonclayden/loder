@@ -175,6 +175,25 @@ static const char * get_filename (SEXP file)
     return Rf_translateChar(STRING_ELT(file,0));
 }
 
+// Retrieve a range-type attribute (a numeric 2-vector, in either order) into min and max. Returns FALSE if the
+// attribute is not set, or doesn't have length 2
+static Rboolean get_range_attrib (SEXP object, const char *name, double *min, double *max)
+{
+    SEXP attrib = Rf_getAttrib(object, Rf_install(name));
+    if (Rf_isNull(attrib) || Rf_length(attrib) != 2)
+        return FALSE;
+    
+    SEXP real_attrib = PROTECT(Rf_coerceVector(attrib, REALSXP));
+    const double *values = REAL(real_attrib);
+    *min = (values[0] < values[1] ? values[0] : values[1]);
+    *max = (values[0] > values[1] ? values[0] : values[1]);
+    UNPROTECT(1);
+    
+    if (!R_FINITE(*min) || !R_FINITE(*max))
+        Rf_error("The \"%s\" attribute must contain only finite values", name);
+    return TRUE;
+}
+
 // Round a value for storage in a pHYs chunk field, which the PNG specification limits to 2^31-1
 static unsigned to_phys_value (const double value, const char *name)
 {
@@ -290,6 +309,10 @@ static SEXP read_png_body (void *ptr)
         INTEGER(range)[0] = 0;
         INTEGER(range)[1] = 255;
         Rf_setAttrib(image, Rf_install("range"), range);
+        
+        // The alpha channel, if present, is always on the same scale
+        if (channels == 2 || channels == 4)
+            Rf_setAttrib(image, Rf_install("alpharange"), range);
         
         UNPROTECT(3);
     }
@@ -430,31 +453,24 @@ static SEXP write_png_body (void *ptr)
     PROTECT(image = Rf_coerceVector(image_, REALSXP));
     image_ptr = REAL(image);
     
-    double min = R_PosInf, max = R_NegInf;
-    const R_xlen_t length = (R_xlen_t) width * height * channels;
+    // The last channel of grey + alpha or RGBA images is the alpha channel, which may have its own range. Since
+    // channels are the last dimension, the colour channels form a contiguous block at the start of the data
+    const Rboolean has_alpha = (channels == 2 || channels == 4);
+    const R_xlen_t colour_length = (R_xlen_t) width * height * (has_alpha ? channels - 1 : channels);
+    double min = R_PosInf, max = R_NegInf, alpha_min, alpha_max;
     
-    // Check for a range attribute, or calculate from data
-    SEXP range = Rf_getAttrib(image_, Rf_install("range"));
-    if (!Rf_isNull(range) && Rf_length(range) == 2)
-    {
-        SEXP dbl_range;
-        PROTECT(dbl_range = Rf_coerceVector(range, REALSXP));
-        double *range_ptr = REAL(dbl_range);
-        min = (range_ptr[0] < range_ptr[1] ? range_ptr[0] : range_ptr[1]);
-        max = (range_ptr[0] > range_ptr[1] ? range_ptr[0] : range_ptr[1]);
-        UNPROTECT(1);
-        if (!R_FINITE(min) || !R_FINITE(max))
-            Rf_error("Image range must be finite");
-    }
+    // Check for a range attribute, or use a default (0 to 1 for logical data, or calculated from the colour channels)
+    if (get_range_attrib(image_, "range", &min, &max))
+        ;
     else if (image_type == LGLSXP)
     {
         min = 0.0;
-        max = 255.0;
+        max = 1.0;
     }
     else
     {
         // Missing and infinite values are excluded from the range calculation
-        for (R_xlen_t l=0; l<length; l++)
+        for (R_xlen_t l=0; l<colour_length; l++)
         {
             const double value = image_ptr[l];
             if (R_FINITE(value))
@@ -474,7 +490,14 @@ static SEXP write_png_body (void *ptr)
     if (min == max)
         Rf_warning("Image is totally flat");
     
-    const double range_width = max - min;
+    // The alpha range defaults to the colour range
+    if (!has_alpha || !get_range_attrib(image_, "alpharange", &alpha_min, &alpha_max))
+    {
+        alpha_min = min;
+        alpha_max = max;
+    }
+    
+    const double range_width = max - min, alpha_range_width = alpha_max - alpha_min;
     unsigned error;
     unsigned char *data;
     size_t png_size = (size_t) height * width * channels;
@@ -490,7 +513,12 @@ static SEXP write_png_body (void *ptr)
         {
             data_offset = j * height;
             for (unsigned k=0; k<channels; k++)
-                *data_ptr++ = quantise(image_ptr[i+data_offset+k*image_stride], min, range_width);
+            {
+                if (has_alpha && k == channels - 1)
+                    *data_ptr++ = quantise(image_ptr[i+data_offset+k*image_stride], alpha_min, alpha_range_width);
+                else
+                    *data_ptr++ = quantise(image_ptr[i+data_offset+k*image_stride], min, range_width);
+            }
         }
     }
     

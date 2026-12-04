@@ -38,7 +38,13 @@ the image.
 \describe{
   \item{\code{range}}{A numeric 2-vector giving the extremes of the
     intensity window, i.e. the black and white points. Values outside this
-    range will be clipped.}
+    range will be clipped. If this is missing, the range is 0 to 1 for
+    logical images, and otherwise the range of the finite values in the
+    colour (i.e., non-alpha) channels. Missing values are written as 0.}
+  \item{\code{alpharange}}{A numeric 2-vector giving the values that
+    correspond to full transparency and full opacity in the alpha channel,
+    if there is one. Defaults to the value of \code{range}. This allows
+    the intensity window to be changed without affecting transparency.}
   \item{\code{background}}{A single colour specification giving the
     background colour, in any form accepted by \code{\link{col2rgb}}, such
     as a colour name or hexadecimal string. Any alpha component is ignored.}

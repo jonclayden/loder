@@ -4,6 +4,8 @@ image <- readPng(file.path(path, "basn6a08.png"))
 expect_inherits(image, "loder")
 expect_equal(dim(image), c(32L,32L,4L))
 expect_equal(attr(image,"range"), c(0L,255L))
+expect_equal(attr(image,"alpharange"), c(0L,255L))
+expect_null(attr(readPng(file.path(path,"basn0g08.png")),"alpharange"))
 
 # The inspectPng function and associated print method
 metadata <- inspectPng(file.path(path, "basn6a08.png"))
