@@ -12,4 +12,4 @@ License: BSD_3_clause + file LICENCE
 Encoding: UTF-8
 URL: https://github.com/jonclayden/loder
 BugReports: https://github.com/jonclayden/loder/issues
-RoxygenNote: 6.0.1
+Config/roxygen2/version: 8.1.2
