@@ -133,3 +133,10 @@ expect_equal(c(image[,,dim(image)[3]]), c(0L,128L,255L,255L))
 image <- readPng(writePng(greyAlpha, temp))
 expect_equal(c(image[,,dim(image)[3]]), c(0L,255L,255L,255L))
 expect_error(writePng(greyAlpha, temp, alpharange=c(0,Inf)), "finite")
+
+# Metadata overrides must be named; NULL removes an attribute, and dimensions can't be overridden
+image <- readPng(file.path(path, "bgwn6a08.png"))
+expect_error(writePng(image, temp, "#FFFFFF"), "named")
+expect_null(attr(readPng(writePng(image, temp, background=NULL)), "background"))
+expect_equal(attr(image, "background"), "#FFFFFF")
+expect_equal(dim(readPng(writePng(image, temp, dim=c(16L,64L,4L)))), dim(image))

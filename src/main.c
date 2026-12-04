@@ -102,6 +102,16 @@ static Rboolean is_ascii (const char *string)
     return TRUE;
 }
 
+// Retrieve an element of a numeric or logical vector as a double, without coercing the whole vector; exactly one of
+// the pointers should be non-NULL
+static inline double get_value (const double *real_ptr, const int *int_ptr, const R_xlen_t index)
+{
+    if (real_ptr != NULL)
+        return real_ptr[index];
+    const int value = int_ptr[index];
+    return (value == NA_INTEGER ? NA_REAL : (double) value);
+}
+
 // Quantise a value to 8 bits given the window minimum and width. Missing values map to zero, and a zero-width window
 // becomes a threshold at the minimum
 static unsigned char quantise (const double value, const double min, const double range_width)
@@ -143,11 +153,25 @@ static void cleanup_resources (void *ptr)
     resources->png = resources->data = NULL;
 }
 
+// Retrieve a named element from a list, or R_NilValue if there isn't one
+static SEXP get_metadata (SEXP metadata, const char *name)
+{
+    SEXP names = Rf_getAttrib(metadata, R_NamesSymbol);
+    if (!Rf_isString(names))
+        return R_NilValue;
+    for (R_xlen_t i=0; i<Rf_xlength(names); i++)
+    {
+        if (strcmp(CHAR(STRING_ELT(names,i)), name) == 0)
+            return VECTOR_ELT(metadata, i);
+    }
+    return R_NilValue;
+}
+
 // Retrieve a numeric attribute of length 1 or max_length, whose values must be finite and positive, into the values
 // array, recycling a single value if necessary. Returns FALSE if the attribute is not set
-static Rboolean get_positive_attrib (SEXP object, const char *name, double *values, const R_xlen_t max_length)
+static Rboolean get_positive_attrib (SEXP metadata, const char *name, double *values, const R_xlen_t max_length)
 {
-    SEXP attrib = Rf_getAttrib(object, Rf_install(name));
+    SEXP attrib = get_metadata(metadata, name);
     if (Rf_isNull(attrib))
         return FALSE;
     
@@ -177,9 +201,9 @@ static const char * get_filename (SEXP file)
 
 // Retrieve a range-type attribute (a numeric 2-vector, in either order) into min and max. Returns FALSE if the
 // attribute is not set, or doesn't have length 2
-static Rboolean get_range_attrib (SEXP object, const char *name, double *min, double *max)
+static Rboolean get_range_attrib (SEXP metadata, const char *name, double *min, double *max)
 {
-    SEXP attrib = Rf_getAttrib(object, Rf_install(name));
+    SEXP attrib = get_metadata(metadata, name);
     if (Rf_isNull(attrib) || Rf_length(attrib) != 2)
         return FALSE;
     
@@ -257,35 +281,32 @@ static SEXP read_png_body (void *ptr)
     char background[8] = "";
     const R_xlen_t length = (R_xlen_t) width * height * channels;
     
-    // Set the required colour type and bit depth, and decode the blob
-    state->info_raw.colortype = (info->color.colortype == LCT_PALETTE ? LCT_RGBA : info->color.colortype);
-    state->info_raw.bitdepth = 8;
-    error = lodepng_decode(&args->resources.data, &width, &height, state, args->resources.png, png_size);
-    if (error)
-        Rf_error("Failed to read \"%s\": %s", filename, lodepng_error_text(error));
-    
-    // The encoded data is no longer needed
-    free(args->resources.png);
-    args->resources.png = NULL;
-    const unsigned char *data = args->resources.data;
-    
     if (args->require_data)
     {
-        // LodePNG returns pixel data with dimensions reversed relative to R, so we need to correct it back
+        // Set the required colour type and bit depth, and decode the blob
+        state->info_raw.colortype = (info->color.colortype == LCT_PALETTE ? LCT_RGBA : info->color.colortype);
+        state->info_raw.bitdepth = 8;
+        error = lodepng_decode(&args->resources.data, &width, &height, state, args->resources.png, png_size);
+        if (error)
+            Rf_error("Failed to read \"%s\": %s", filename, lodepng_error_text(error));
+        
+        // The encoded data is no longer needed
+        free(args->resources.png);
+        args->resources.png = NULL;
+        const unsigned char *data = args->resources.data;
+        
+        // LodePNG returns pixel data in row-major order with interleaved channels, while R arrays are column-major
+        // with channels last. Loop in R's order, so that the (larger) output is written contiguously
         PROTECT(image = Rf_allocVector(INTSXP,length));
         int *image_ptr = INTEGER(image);
-        size_t image_strides[2] = { (size_t) height, (size_t) height * width };
-        size_t data_strides[2] = { (size_t) channels, (size_t) channels * width };
-        size_t image_offset, data_offset;
-        for (unsigned i=0; i<height; i++)
+        const size_t row_stride = (size_t) width * channels;
+        for (unsigned k=0; k<channels; k++)
         {
-            data_offset = i * data_strides[1];
             for (unsigned j=0; j<width; j++)
             {
-                image_offset = j * image_strides[0];
-                for (unsigned k=0; k<channels; k++)
-                    image_ptr[i+image_offset+k*image_strides[1]] = (int) data[k+data_offset];
-                data_offset += data_strides[0];
+                const unsigned char *data_ptr = data + (size_t) j * channels + k;
+                for (unsigned i=0; i<height; i++, data_ptr += row_stride)
+                    *image_ptr++ = (int) *data_ptr;
             }
         }
         
@@ -318,6 +339,16 @@ static SEXP read_png_body (void *ptr)
     }
     else
     {
+        // Read the remaining metadata chunks, without decompressing the image data. Unlike lodepng_decode(), this
+        // doesn't validate the image data, but it does check each metadata chunk that LodePNG understands
+        const unsigned char *png = args->resources.png, *end = png + png_size;
+        for (const unsigned char *chunk = lodepng_chunk_next_const(png, end); chunk < end && !lodepng_chunk_type_equals(chunk, "IEND"); chunk = lodepng_chunk_next_const(chunk, end))
+        {
+            error = lodepng_inspect_chunk(state, (size_t) (chunk - png), png, png_size);
+            if (error)
+                Rf_error("Failed to read \"%s\": %s", filename, lodepng_error_text(error));
+        }
+        
         // We don't need the data, so just return the input vector with attributes
         PROTECT(image = Rf_duplicate(args->file));
         
@@ -414,6 +445,7 @@ SEXP read_png (SEXP file_, SEXP require_data_)
 typedef struct {
     png_resources resources;
     SEXP image;
+    SEXP metadata;
     SEXP file;
     int compression_level;
     Rboolean interlace;
@@ -424,6 +456,9 @@ static SEXP write_png_body (void *ptr)
     write_args *args = (write_args *) ptr;
     LodePNGState *state = &args->resources.state;
     SEXP image_ = args->image;
+    SEXP metadata = args->metadata;
+    if (TYPEOF(metadata) != VECSXP)
+        Rf_error("Image metadata must be a list");
     unsigned width, height, channels;
     
     const char *filename = get_filename(args->file);
@@ -444,14 +479,14 @@ static SEXP write_png_body (void *ptr)
     width = (unsigned) dim_ptr[1];
     channels = (n_dims == 3 ? (unsigned) dim_ptr[2] : 1u);
     
-    // Check that the image data is numeric, then coerce it to double
+    // Check that the image data is numeric or logical; values are converted to double as needed, to avoid a copy
     const int image_type = TYPEOF(image_);
-    SEXP image;
-    double *image_ptr;
     if (image_type != INTSXP && image_type != LGLSXP && image_type != REALSXP)
         Rf_error("Image data must be numeric or logical");
-    PROTECT(image = Rf_coerceVector(image_, REALSXP));
-    image_ptr = REAL(image);
+    if (Rf_xlength(image_) != (R_xlen_t) width * height * channels)
+        Rf_error("Image data length does not match its dimensions");
+    const double *real_ptr = (image_type == REALSXP ? REAL(image_) : NULL);
+    const int *int_ptr = (image_type == INTSXP ? INTEGER(image_) : (image_type == LGLSXP ? LOGICAL(image_) : NULL));
     
     // The last channel of grey + alpha or RGBA images is the alpha channel, which may have its own range. Since
     // channels are the last dimension, the colour channels form a contiguous block at the start of the data
@@ -460,7 +495,7 @@ static SEXP write_png_body (void *ptr)
     double min = R_PosInf, max = R_NegInf, alpha_min, alpha_max;
     
     // Check for a range attribute, or use a default (0 to 1 for logical data, or calculated from the colour channels)
-    if (get_range_attrib(image_, "range", &min, &max))
+    if (get_range_attrib(metadata, "range", &min, &max))
         ;
     else if (image_type == LGLSXP)
     {
@@ -472,7 +507,7 @@ static SEXP write_png_body (void *ptr)
         // Missing and infinite values are excluded from the range calculation
         for (R_xlen_t l=0; l<colour_length; l++)
         {
-            const double value = image_ptr[l];
+            const double value = get_value(real_ptr, int_ptr, l);
             if (R_FINITE(value))
             {
                 if (value < min)
@@ -491,7 +526,7 @@ static SEXP write_png_body (void *ptr)
         Rf_warning("Image is totally flat");
     
     // The alpha range defaults to the colour range
-    if (!has_alpha || !get_range_attrib(image_, "alpharange", &alpha_min, &alpha_max))
+    if (!has_alpha || !get_range_attrib(metadata, "alpharange", &alpha_min, &alpha_max))
     {
         alpha_min = min;
         alpha_max = max;
@@ -502,23 +537,21 @@ static SEXP write_png_body (void *ptr)
     unsigned char *data;
     size_t png_size = (size_t) height * width * channels;
     
-    // Convert to final unsigned char form, quantising as necessary
+    // Convert to final unsigned char form, quantising as necessary. LodePNG expects row-major order with interleaved
+    // channels; we loop in R's order, so that the source data is read contiguously
     data = (unsigned char *) R_alloc(png_size, 1);
-    unsigned char *data_ptr = data;
-    size_t image_stride = (size_t) height * width;
-    size_t data_offset;
-    for (unsigned i=0; i<height; i++)
+    const size_t row_stride = (size_t) width * channels;
+    R_xlen_t index = 0;
+    for (unsigned k=0; k<channels; k++)
     {
+        const Rboolean is_alpha = (has_alpha && k == channels - 1);
+        const double channel_min = (is_alpha ? alpha_min : min);
+        const double channel_width = (is_alpha ? alpha_range_width : range_width);
         for (unsigned j=0; j<width; j++)
         {
-            data_offset = j * height;
-            for (unsigned k=0; k<channels; k++)
-            {
-                if (has_alpha && k == channels - 1)
-                    *data_ptr++ = quantise(image_ptr[i+data_offset+k*image_stride], alpha_min, alpha_range_width);
-                else
-                    *data_ptr++ = quantise(image_ptr[i+data_offset+k*image_stride], min, range_width);
-            }
+            unsigned char *data_ptr = data + (size_t) j * channels + k;
+            for (unsigned i=0; i<height; i++, data_ptr += row_stride)
+                *data_ptr = quantise(get_value(real_ptr, int_ptr, index++), channel_min, channel_width);
         }
     }
     
@@ -532,7 +565,7 @@ static SEXP write_png_body (void *ptr)
     }
     
     // Check for a background attribute, which must be of the form "#RRGGBB", and attach it to the state if present
-    SEXP background = Rf_getAttrib(image_, Rf_install("background"));
+    SEXP background = get_metadata(metadata, "background");
     if (!Rf_isNull(background))
     {
         const char *background_string = NULL;
@@ -549,7 +582,7 @@ static SEXP write_png_body (void *ptr)
     
     // Check for a DPI or aspect ratio attribute (in that order of preference)
     double phys_values[2];
-    if (get_positive_attrib(image_, "dpi", phys_values, 2))
+    if (get_positive_attrib(metadata, "dpi", phys_values, 2))
     {
         // Real units: convert DPI to pixels per metre
         state->info_png.phys_defined = 1;
@@ -557,7 +590,7 @@ static SEXP write_png_body (void *ptr)
         state->info_png.phys_x = to_phys_value(phys_values[0] * INCHES_PER_METRE, "dpi");
         state->info_png.phys_y = to_phys_value(phys_values[1] * INCHES_PER_METRE, "dpi");
     }
-    else if (get_positive_attrib(image_, "asp", phys_values, 1))
+    else if (get_positive_attrib(metadata, "asp", phys_values, 1))
     {
         // Aspect ratio only: scale so that the larger value is 10^6, for precision
         const double scale = 1e6 / (phys_values[0] > 1.0 ? phys_values[0] : 1.0);
@@ -570,7 +603,7 @@ static SEXP write_png_body (void *ptr)
     // Check for a text attribute. writePng() standardises this to a character vector of UTF-8 strings, named with
     // Latin-1 keywords. Pure ASCII strings are stored in tEXt/zTXt chunks, and anything else in iTXt chunks, which
     // are explicitly UTF-8. Keyword lengths are checked by LodePNG during encoding
-    SEXP text_vals = Rf_getAttrib(image_, Rf_install("text"));
+    SEXP text_vals = get_metadata(metadata, "text");
     if (Rf_isString(text_vals))
     {
         const R_xlen_t text_length = Rf_xlength(text_vals);
@@ -608,15 +641,15 @@ static SEXP write_png_body (void *ptr)
     if (error)
         Rf_error("Failed to write \"%s\": %s", filename, lodepng_error_text(error));
     
-    UNPROTECT(1);
     return R_NilValue;
 }
 
-SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace_)
+SEXP write_png (SEXP image_, SEXP metadata_, SEXP file_, SEXP compression_level_, SEXP interlace_)
 {
     // All the work is done by write_png_body(), with C heap memory freed afterwards whether or not an error occurs
     write_args args;
     args.image = image_;
+    args.metadata = metadata_;
     args.file = file_;
     args.compression_level = Rf_asInteger(compression_level_);
     args.interlace = (Rf_asLogical(interlace_) == TRUE);
@@ -626,7 +659,7 @@ SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace
 
 static R_CallMethodDef callMethods[] = {
     { "read_png",   (DL_FUNC) &read_png,    2 },
-    { "write_png",  (DL_FUNC) &write_png,   4 },
+    { "write_png",  (DL_FUNC) &write_png,   5 },
     { NULL, NULL, 0 }
 };
 

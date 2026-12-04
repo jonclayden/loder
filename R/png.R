@@ -5,7 +5,9 @@
 #' The LodePNG library is used to parse the PNG file at the specified path.
 #' The result is a string like the input, but of class \code{"lodermeta"} and
 #' with several attributes set describing the file's contents. There is a
-#' \code{print} method for these objects.
+#' \code{print} method for these objects. Only the file's metadata chunks are
+#' read, so this is much faster than \code{\link{readPng}} for large images,
+#' but it follows that problems with the pixel data will not be detected.
 #' 
 #' @param file A character string giving the file name to read from.
 #' @param x An object of class \code{"lodermeta"}.
@@ -170,20 +172,29 @@ writePng <- function (image, file, ..., compression = 4L, interlace = FALSE)
     if (!is.numeric(compression) || length(compression) != 1L || !isTRUE(compression %in% 0:6))
         stop("Compression level must be a single integer between 0 and 6")
     
-    image <- structure(image, ...)
+    # Combine the image's attributes with any overrides, without modifying (and therefore copying) the image itself
+    # A NULL override removes the corresponding attribute
+    overrides <- list(...)
+    if (length(overrides) > 0L && (is.null(names(overrides)) || any(names(overrides) == "")))
+        stop("Additional arguments must be named")
+    metadata <- attributes(image)
+    if (is.null(metadata))
+        metadata <- list()
+    for (name in names(overrides))
+        metadata[[name]] <- overrides[[name]]
 
     # Standardise the background colour to the "#RRGGBB" form expected by the C code
-    background <- attr(image, "background")
+    background <- metadata[["background"]]
     if (!is.null(background))
     {
         if (length(background) != 1L || is.na(background))
             stop("Background colour must be a single, non-missing value")
         rgb <- tryCatch(col2rgb(background), error=function(e) stop("Invalid background colour: ", conditionMessage(e), call.=FALSE))
-        attr(image, "background") <- sprintf("#%02X%02X%02X", rgb[1L], rgb[2L], rgb[3L])
+        metadata[["background"]] <- sprintf("#%02X%02X%02X", rgb[1L], rgb[2L], rgb[3L])
     }
 
     # Standardise text to UTF-8 values named with Latin-1 keywords, as expected by the C code
-    text <- attr(image, "text")
+    text <- metadata[["text"]]
     if (!is.null(text))
     {
         values <- as.character(text)
@@ -197,10 +208,10 @@ writePng <- function (image, file, ..., compression = 4L, interlace = FALSE)
         invalid <- is.na(latin1Keys) | nchar(latin1Keys, "bytes") > 79L
         if (any(invalid))
             stop("Text keywords must be representable in Latin-1 and at most 79 bytes long: ", paste0("\"", keys[invalid], "\"", collapse=", "), call.=FALSE)
-        attr(image, "text") <- structure(enc2utf8(values), names=latin1Keys)
+        metadata[["text"]] <- structure(enc2utf8(values), names=latin1Keys)
     }
     
-    .Call(C_write_png, image, file, as.integer(compression), isTRUE(as.logical(interlace)))
+    .Call(C_write_png, image, metadata, file, as.integer(compression), isTRUE(as.logical(interlace)))
     invisible(file)
 }
 

@@ -27,7 +27,9 @@ Inspect a PNG file, returning parsed metadata relating to it.
 The LodePNG library is used to parse the PNG file at the specified path.
 The result is a string like the input, but of class \code{"lodermeta"} and
 with several attributes set describing the file's contents. There is a
-\code{print} method for these objects.
+\code{print} method for these objects. Only the file's metadata chunks are
+read, so this is much faster than \code{\link{readPng}} for large images,
+but it follows that problems with the pixel data will not be detected.
 }
 \examples{
 path <- system.file("extdata", "pngsuite", package="loder")
