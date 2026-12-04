@@ -29,3 +29,10 @@ image <- readPng(file.path(path, "ctzn0g04.png"))
 expect_equal(attr(image,"text")["Title"], c(Title="PngSuite"))
 image <- readPng(file.path(path, "ctgn0g04.png"))
 expect_true(any(Encoding(attr(image,"text")) == "UTF-8"))
+# iTXt chunks are named with their (English) keywords, not their translated keywords
+expect_equal(names(attr(image,"text")), c("Title","Author","Copyright","Description","Software","Disclaimer"))
+
+# tEXt chunks are Latin-1 encoded
+text <- attr(readPng("latin1-text.png"), "text")
+expect_equal(text, c(Title="Caf\u00e9 na\u00efve"))
+expect_equal(Encoding(text), "latin1")

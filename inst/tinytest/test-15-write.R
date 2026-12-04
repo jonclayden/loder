@@ -75,3 +75,21 @@ expect_equal(attr(meta,"background"), "#FFFFFF")
 meta <- inspectPng(writePng(structure(rgb,background="#0000FF"), temp))
 expect_false(is.null(attr(meta,"palette")))
 expect_equal(attr(meta,"background"), "#0000FF")
+
+# Text is stored with keywords in the right field, and encodings are respected
+hasChunk <- function (file, type, keyword) length(grepRaw(c(charToRaw(type), charToRaw(keyword), as.raw(0)), readBin(file,"raw",file.size(file)), fixed=TRUE)) > 0
+latin1Value <- iconv("caf\u00e9", "UTF-8", "latin1")
+text <- c(Title="na\u00efve", Author="loder", "Schl\u00fcssel"=latin1Value)
+image <- matrix(1:16, 4, 4)
+writePng(image, temp, text=text)
+expect_true(hasChunk(temp, "iTXt", "Title"))
+expect_true(hasChunk(temp, "zTXt", "Author"))
+expect_true(hasChunk(temp, "iTXt", iconv("Schl\u00fcssel","UTF-8","latin1")))
+expect_equal(attr(readPng(temp),"text")[names(text)], text)
+expect_equal(attr(readPng(writePng(image,temp,text=c("a","b"))),"text"), c(Comment="a",Comment="b"))
+expect_equal(attr(readPng(writePng(image,temp,text=c(Number=1))),"text"), c(Number="1"))
+
+# Invalid keywords and missing values are rejected
+expect_error(writePng(image, temp, text=c("\u03a4\u03af\u03c4\u03bb\u03bf\u03c2"="x")), "Latin-1")
+expect_error(writePng(image, temp, text=structure("x",names=strrep("a",80))), "79")
+expect_error(writePng(image, temp, text=c(Key=NA)), "missing")
