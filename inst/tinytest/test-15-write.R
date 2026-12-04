@@ -39,3 +39,39 @@ meta6 <- inspectPng(writePng(image, temp, compression=6L))
 expect_true(attr(meta0,"filesize") >= attr(meta1,"filesize"))
 expect_true(attr(meta1,"filesize") >= attr(meta4,"filesize"))
 expect_true(attr(meta4,"filesize") >= attr(meta6,"filesize"))
+
+# Write failures are reported
+expect_error(writePng(image, file.path(tempdir(),"nosuchdir","image.png")), "open file")
+
+# Invalid dimensions are rejected
+expect_error(writePng(array(1:16), temp), "dimensions")
+expect_error(writePng(array(1:16,c(2,2,2,2)), temp), "dimensions")
+expect_error(writePng(array(1:80,c(4,4,5)), temp), "channels")
+expect_error(writePng(array(integer(0),c(4,4,0)), temp), "channels")
+
+# Flat images, and missing or infinite values, are handled consistently
+expect_warning(writePng(matrix(7,4,4), temp), "flat")
+expect_equal(unique(c(readPng(temp))), 0L)
+expect_equal(c(readPng(writePng(matrix(c(NA,0,128,255),2,2), temp))), c(0L,0L,128L,255L))
+expect_equal(c(readPng(writePng(matrix(c(NaN,0,-Inf,Inf,128,255),2,3), temp))[,,1]), c(0L,0L,0L,255L,128L,255L))
+expect_error(writePng(matrix(1:4,2,2), temp, range=c(0,NA)), "finite")
+
+# Background colours are zero-padded, black is kept, and invalid values are rejected
+expect_equal(attr(readPng(writePng(structure(matrix(1:16,4,4),background="#000000"),temp)),"background"), "#000000")
+rgb <- array(c(rep(255,4),rep(0,8), rep(0,4),rep(255,4),rep(0,4), rep(0,8),rep(255,4)), c(4,4,3))
+expect_equal(attr(readPng(writePng(structure(rgb,background="#0A0B0C"),temp)),"background"), "#0A0B0C")
+expect_equal(attr(readPng(writePng(rgb,temp,background="white")),"background"), "#FFFFFF")
+expect_equal(attr(readPng(writePng(rgb,temp,background="#0A0B0C80")),"background"), "#0A0B0C")
+if (!inherits(try(grDevices::col2rgb("#FFF"), silent=TRUE), "try-error"))
+    expect_equal(attr(readPng(writePng(rgb,temp,background="#FFF")),"background"), "#FFFFFF")
+expect_error(writePng(rgb,temp,background="notacolour"), "background", ignore.case=TRUE)
+expect_error(writePng(rgb,temp,background=c("white","black")), "background", ignore.case=TRUE)
+expect_error(writePng(rgb,temp,background=NA), "background", ignore.case=TRUE)
+
+# Background colours are converted to 8-bit RGB from low bit depth and palette images
+meta <- inspectPng(writePng(structure(matrix(c(0,255),4,4),background="#FFFFFF"), temp))
+expect_equal(attr(meta,"bitdepth"), 1L)
+expect_equal(attr(meta,"background"), "#FFFFFF")
+meta <- inspectPng(writePng(structure(rgb,background="#0000FF"), temp))
+expect_false(is.null(attr(meta,"palette")))
+expect_equal(attr(meta,"background"), "#0000FF")
