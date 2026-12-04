@@ -1,5 +1,7 @@
 #define R_NO_REMAP
 
+#include <string.h>
+
 #include <R.h>
 #include <Rinternals.h>
 #include <R_ext/Rdynload.h>
@@ -16,6 +18,70 @@ const LodePNGCompressSettings level3 = { 2, 1,  1024, 3,  64, 1, 0, 0, 0 };  // 
 const LodePNGCompressSettings level4 = { 2, 1,  2048, 3, 128, 1, 0, 0, 0 };  // LodePNG defaults
 const LodePNGCompressSettings level5 = { 2, 1,  8192, 3, 128, 1, 0, 0, 0 };  // Dynamic tree, large window
 const LodePNGCompressSettings level6 = { 2, 1, 32768, 3, 258, 1, 0, 0, 0 };  // Maximum compression
+
+// Rescale a colour component at the specified bit depth to 8 bits, using the same arithmetic as LodePNG
+static unsigned rescale_to_8bit (unsigned value, const unsigned bitdepth)
+{
+    const unsigned max_value = (1u << bitdepth) - 1u;
+    if (value > max_value)
+        value = max_value;
+    return (value * (65535u / max_value)) >> 8;
+}
+
+// Convert a background colour, stored as in the bKGD chunk, to an 8-bit RGB hex string
+// Returns FALSE if the colour can't be converted (e.g. a palette index out of range)
+static Rboolean background_to_hex (char *buffer, const size_t length, const LodePNGInfo *info)
+{
+    const LodePNGColorMode *mode = &info->color;
+    unsigned r, g, b;
+    
+    switch (mode->colortype)
+    {
+        case LCT_PALETTE:
+        if (mode->palette == NULL || info->background_r >= mode->palettesize)
+            return FALSE;
+        r = mode->palette[4 * info->background_r];
+        g = mode->palette[4 * info->background_r + 1];
+        b = mode->palette[4 * info->background_r + 2];
+        break;
+        
+        case LCT_GREY:
+        case LCT_GREY_ALPHA:
+        r = g = b = rescale_to_8bit(info->background_r, mode->bitdepth);
+        break;
+        
+        case LCT_RGB:
+        case LCT_RGBA:
+        r = rescale_to_8bit(info->background_r, mode->bitdepth);
+        g = rescale_to_8bit(info->background_g, mode->bitdepth);
+        b = rescale_to_8bit(info->background_b, mode->bitdepth);
+        break;
+        
+        default:
+        return FALSE;
+    }
+    
+    snprintf(buffer, length, "#%02X%02X%02X", r, g, b);
+    return TRUE;
+}
+
+// Quantise a value to 8 bits given the window minimum and width. Missing values map to zero, and a zero-width window
+// becomes a threshold at the minimum
+static unsigned char quantise (const double value, const double min, const double range_width)
+{
+    if (ISNAN(value))
+        return 0;
+    else if (range_width <= 0.0)
+        return (value > min ? 255 : 0);
+    
+    const double scaled = round((value - min) / range_width * 255.0);
+    if (scaled < 0.0)
+        return 0;
+    else if (scaled > 255.0)
+        return 255;
+    else
+        return (unsigned char) scaled;
+}
 
 SEXP read_png (SEXP file_, SEXP require_data_)
 {
@@ -155,9 +221,8 @@ SEXP read_png (SEXP file_, SEXP require_data_)
     }
     
     // If a background colour is defined in the file, convert it to a hex code and store it
-    if (state.info_png.background_defined)
+    if (state.info_png.background_defined && background_to_hex(background, sizeof(background), &state.info_png))
     {
-        snprintf(background, 8, "#%X%X%X", state.info_png.background_r, state.info_png.background_g, state.info_png.background_b);
         Rf_setAttrib(image, Rf_install("background"), PROTECT(Rf_mkString(background)));
         UNPROTECT(1);
     }
@@ -242,13 +307,17 @@ SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace
     SEXP dim = Rf_getAttrib(image_, R_DimSymbol);
     if (Rf_isNull(dim))
         Rf_error("Image does not have a \"dim\" attribute");
-    int *dim_ptr = INTEGER(dim);
-    height = dim_ptr[0];
-    width = dim_ptr[1];
-    if (Rf_length(dim) < 3)
-        channels = 1;
-    else
-        channels = dim_ptr[2];
+    const int n_dims = Rf_length(dim);
+    if (n_dims < 2 || n_dims > 3)
+        Rf_error("Image must have two or three dimensions");
+    const int *dim_ptr = INTEGER(dim);
+    if (dim_ptr[0] < 1 || dim_ptr[1] < 1)
+        Rf_error("Image must have nonzero width and height");
+    if (n_dims == 3 && (dim_ptr[2] < 1 || dim_ptr[2] > 4))
+        Rf_error("Image must have between 1 and 4 channels");
+    height = (unsigned) dim_ptr[0];
+    width = (unsigned) dim_ptr[1];
+    channels = (n_dims == 3 ? (unsigned) dim_ptr[2] : 1u);
     
     // Check that the image data is numeric, then coerce it to double
     const int image_type = TYPEOF(image_);
@@ -260,7 +329,6 @@ SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace
     image_ptr = REAL(image);
     
     double min = R_PosInf, max = R_NegInf;
-    Rboolean add_alpha = FALSE;
     R_len_t length = (R_len_t) width * height * channels;
     
     // Check for a range attribute, or calculate from data
@@ -273,6 +341,8 @@ SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace
         min = (range_ptr[0] < range_ptr[1] ? range_ptr[0] : range_ptr[1]);
         max = (range_ptr[0] > range_ptr[1] ? range_ptr[0] : range_ptr[1]);
         UNPROTECT(1);
+        if (!R_FINITE(min) || !R_FINITE(max))
+            Rf_error("Image range must be finite");
     }
     else if (image_type == LGLSXP)
     {
@@ -281,15 +351,11 @@ SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace
     }
     else
     {
+        // Missing and infinite values are excluded from the range calculation
         for (R_len_t l=0; l<length; l++)
         {
-            const double value = ((double *) image_ptr)[l];
-            if (ISNA(value))
-            {
-                if (!add_alpha && channels % 2 == 1)
-                    add_alpha = TRUE;
-            }
-            else
+            const double value = image_ptr[l];
+            if (R_FINITE(value))
             {
                 if (value < min)
                     min = value;
@@ -297,15 +363,16 @@ SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace
                     max = value;
             }
         }
+        
+        // No finite values at all
+        if (min > max)
+            min = max = 0.0;
     }
     
     if (min == max)
         Rf_warning("Image is totally flat");
     
-    // if (add_alpha)
-    //     channels++;
-    
-    double range_width = max - min;
+    const double range_width = max - min;
     unsigned error;
     unsigned char *png = NULL, *data;
     size_t png_size = (size_t) height * width * channels;
@@ -322,15 +389,7 @@ SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace
         {
             data_offset = j * height;
             for (unsigned k=0; k<channels; k++)
-            {
-                const double value = round((image_ptr[i+data_offset+k*image_stride] - min) / range_width * 255.0);
-                if (value < 0.0)
-                    *data_ptr++ = 0;
-                else if (value > 255.0)
-                    *data_ptr++ = 255;
-                else
-                    *data_ptr++ = (unsigned char) value;
-            }
+                *data_ptr++ = quantise(image_ptr[i+data_offset+k*image_stride], min, range_width);
         }
     }
     
@@ -422,6 +481,7 @@ SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace
     // Encode the data in memory
     const char *filename = CHAR(STRING_ELT(file_, 0));
     error = lodepng_encode(&png, &png_size, data, width, height, &state);
+    lodepng_state_cleanup(&state);
     if (error)
     {
         free(png);
@@ -429,16 +489,10 @@ SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace
     }
     
     // Save to file
-    lodepng_save_file(png, png_size, filename);
-    if (error)
-    {
-        free(png);
-        Rf_error("LodePNG error: %s\n", lodepng_error_text(error));
-    }
-    
-    // Tidy up
-    lodepng_state_cleanup(&state);
+    error = lodepng_save_file(png, png_size, filename);
     free(png);
+    if (error)
+        Rf_error("LodePNG error: %s\n", lodepng_error_text(error));
     
     UNPROTECT(1);
     return R_NilValue;
