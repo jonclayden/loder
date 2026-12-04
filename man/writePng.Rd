@@ -39,8 +39,9 @@ the image.
   \item{\code{range}}{A numeric 2-vector giving the extremes of the
     intensity window, i.e. the black and white points. Values outside this
     range will be clipped.}
-  \item{\code{background}}{A hexadecimal colour string giving the background
-    colour.}
+  \item{\code{background}}{A single colour specification giving the
+    background colour, in any form accepted by \code{\link{col2rgb}}, such
+    as a colour name or hexadecimal string. Any alpha component is ignored.}
   \item{\code{dpi}}{A numeric 2-vector giving the dots-per-inch resolution
     of the image in each dimension.}
   \item{\code{asp}}{The aspect ratio of the image. Ignored if \code{dpi} is

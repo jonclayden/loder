@@ -4,6 +4,7 @@ Date: 2022-12-16
 Title: Dependency-Free Access to PNG Image Files
 Authors@R: c(person("Jon", "Clayden", email="code@clayden.org", role=c("aut","cre")),
              person("Lode", "Vandevenne", role="aut"))
+Imports: grDevices
 Suggests: tinytest, covr
 Description: Read and write access to PNG image files using the LodePNG
     library. The package has no external dependencies.

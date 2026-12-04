@@ -113,8 +113,9 @@ print.loder <- function (x, ...)
 #'   \item{\code{range}}{A numeric 2-vector giving the extremes of the
 #'     intensity window, i.e. the black and white points. Values outside this
 #'     range will be clipped.}
-#'   \item{\code{background}}{A hexadecimal colour string giving the background
-#'     colour.}
+#'   \item{\code{background}}{A single colour specification giving the
+#'     background colour, in any form accepted by \code{\link{col2rgb}}, such
+#'     as a colour name or hexadecimal string. Any alpha component is ignored.}
 #'   \item{\code{dpi}}{A numeric 2-vector giving the dots-per-inch resolution
 #'     of the image in each dimension.}
 #'   \item{\code{asp}}{The aspect ratio of the image. Ignored if \code{dpi} is
@@ -139,6 +140,18 @@ print.loder <- function (x, ...)
 #' @export
 writePng <- function (image, file, ..., compression = 4L, interlace = FALSE)
 {
-    .Call(C_write_png, structure(image,...), path.expand(file), as.integer(compression), interlace)
+    image <- structure(image, ...)
+
+    # Standardise the background colour to the "#RRGGBB" form expected by the C code
+    background <- attr(image, "background")
+    if (!is.null(background))
+    {
+        if (length(background) != 1L || is.na(background))
+            stop("Background colour must be a single, non-missing value")
+        rgb <- tryCatch(col2rgb(background), error=function(e) stop("Invalid background colour: ", conditionMessage(e), call.=FALSE))
+        attr(image, "background") <- sprintf("#%02X%02X%02X", rgb[1L], rgb[2L], rgb[3L])
+    }
+
+    .Call(C_write_png, image, path.expand(file), as.integer(compression), interlace)
     invisible(file)
 }

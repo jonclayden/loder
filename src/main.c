@@ -393,6 +393,22 @@ SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace
         }
     }
     
+    // Check for a background attribute, which must be of the form "#RRGGBB"
+    // This is done before initialising the state object so that an error doesn't leak memory
+    Rboolean background_defined = FALSE;
+    unsigned long background_value = 0;
+    SEXP background = Rf_getAttrib(image_, Rf_install("background"));
+    if (!Rf_isNull(background))
+    {
+        const char *background_string = NULL;
+        if (Rf_isString(background) && Rf_length(background) == 1 && STRING_ELT(background,0) != NA_STRING)
+            background_string = CHAR(STRING_ELT(background,0));
+        if (background_string == NULL || strlen(background_string) != 7 || background_string[0] != '#' || strspn(background_string+1, "0123456789abcdefABCDEF") != 6)
+            Rf_error("Background colour must be a string of the form \"#RRGGBB\"");
+        background_value = strtoul(background_string+1, NULL, 16);
+        background_defined = TRUE;
+    }
+    
     // Initialise the state object
     lodepng_state_init(&state);
     
@@ -405,18 +421,13 @@ SEXP write_png (SEXP image_, SEXP file_, SEXP compression_level_, SEXP interlace
         case 4: state.info_raw.colortype = LCT_RGBA;        break;
     }
     
-    // Check for a background attribute and attach it to the state if present
-    SEXP background = Rf_getAttrib(image_, Rf_install("background"));
-    if (!Rf_isNull(background))
+    // Attach the background colour, if any, to the state
+    if (background_defined)
     {
-        long value = strtol(CHAR(STRING_ELT(background,0))+1, NULL, 16);
-        if (value > 0)
-        {
-            state.info_png.background_defined = 1;
-            state.info_png.background_r = (unsigned) (value & 0xff0000) >> 16;
-            state.info_png.background_g = (unsigned) (value & 0x00ff00) >> 8;
-            state.info_png.background_b = (unsigned) (value & 0x0000ff);
-        }
+        state.info_png.background_defined = 1;
+        state.info_png.background_r = (unsigned) ((background_value & 0xff0000) >> 16);
+        state.info_png.background_g = (unsigned) ((background_value & 0x00ff00) >> 8);
+        state.info_png.background_b = (unsigned) (background_value & 0x0000ff);
     }
     
     // Check for a DPI or aspect ratio attribute (in that order of preference)
