@@ -1,5 +1,6 @@
 #define R_NO_REMAP
 
+#include <math.h>
 #include <string.h>
 
 #include <R.h>
@@ -689,9 +690,58 @@ SEXP write_png (SEXP image_, SEXP metadata_, SEXP file_, SEXP compression_level_
     return R_ExecWithCleanup(write_png_body, &args, cleanup_resources, &args.resources);
 }
 
+// Encode a raw vector as a base64 string, with an optional prefix (as for a data URI)
+SEXP base64_encode (SEXP data_, SEXP prefix_)
+{
+    static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    
+    if (TYPEOF(data_) != RAWSXP)
+        Rf_error("Data to encode must be a raw vector");
+    if (!Rf_isString(prefix_) || Rf_length(prefix_) != 1 || STRING_ELT(prefix_,0) == NA_STRING)
+        Rf_error("Prefix must be a single, non-missing string");
+    
+    const unsigned char *data = RAW(data_);
+    const size_t length = (size_t) XLENGTH(data_);
+    const char *prefix = CHAR(STRING_ELT(prefix_,0));
+    const size_t prefix_length = strlen(prefix);
+    
+    // R strings are limited to 2^31-1 bytes
+    const double total_length = (double) prefix_length + 4.0 * ceil((double) length / 3.0);
+    if (total_length > 2147483647.0)
+        Rf_error("Data is too large to encode as a single string");
+    
+    char *result = R_alloc((size_t) total_length, 1);
+    memcpy(result, prefix, prefix_length);
+    char *ptr = result + prefix_length;
+    
+    // Encode each complete group of three bytes as four characters
+    size_t i = 0;
+    for (; i + 2 < length; i += 3)
+    {
+        const unsigned long group = ((unsigned long) data[i] << 16) | ((unsigned long) data[i+1] << 8) | data[i+2];
+        *ptr++ = alphabet[(group >> 18) & 0x3F];
+        *ptr++ = alphabet[(group >> 12) & 0x3F];
+        *ptr++ = alphabet[(group >> 6) & 0x3F];
+        *ptr++ = alphabet[group & 0x3F];
+    }
+    
+    // Encode any remaining one or two bytes, with padding
+    if (i < length)
+    {
+        const unsigned long group = ((unsigned long) data[i] << 16) | (i + 1 < length ? (unsigned long) data[i+1] << 8 : 0);
+        *ptr++ = alphabet[(group >> 18) & 0x3F];
+        *ptr++ = alphabet[(group >> 12) & 0x3F];
+        *ptr++ = (i + 1 < length ? alphabet[(group >> 6) & 0x3F] : '=');
+        *ptr++ = '=';
+    }
+    
+    return Rf_ScalarString(Rf_mkCharLenCE(result, (int) total_length, CE_UTF8));
+}
+
 static R_CallMethodDef callMethods[] = {
-    { "read_png",   (DL_FUNC) &read_png,    2 },
-    { "write_png",  (DL_FUNC) &write_png,   5 },
+    { "read_png",       (DL_FUNC) &read_png,        2 },
+    { "write_png",      (DL_FUNC) &write_png,       5 },
+    { "base64_encode",  (DL_FUNC) &base64_encode,   2 },
     { NULL, NULL, 0 }
 };
 

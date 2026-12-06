@@ -314,3 +314,47 @@ writePng <- function (image, file = NULL, ..., compression = 4L, interlace = FAL
     }
     writeBin(data, con)
 }
+
+#' Create a data URI containing a PNG image
+#' 
+#' Encode a PNG image as a base64 data URI, which can be embedded directly in
+#' HTML, CSS, SVG or Markdown documents without the need for a separate file.
+#' 
+#' @param image An array containing pixel data, which is encoded using
+#'   \code{\link{writePng}}; a raw vector containing PNG data; or a character
+#'   string giving the name of a PNG file to embed.
+#' @param ... Further arguments to \code{\link{writePng}}, such as metadata
+#'   overrides or the compression level. Only used if \code{image} is an
+#'   array.
+#' @return A character string beginning \code{"data:image/png;base64,"}.
+#' 
+#' @examples
+#' uri <- pngDataUri(array(1:256, c(16,16)))
+#' substr(uri, 1, 40)
+#' 
+#' # An HTML image element
+#' html <- paste0("<img src=\"", uri, "\" alt=\"Gradient\">")
+#' 
+#' @seealso \code{\link{writePng}}, which is used to encode arrays.
+#' 
+#' @export
+pngDataUri <- function (image, ...)
+{
+    if (is.character(image) && is.null(dim(image)))
+    {
+        file <- .checkFile(image)
+        if (!file.exists(file) || dir.exists(file))
+            stop("File \"", file, "\" does not exist")
+        data <- readBin(file, "raw", file.size(file))
+    }
+    else if (is.raw(image))
+        data <- image
+    else
+        data <- writePng(image, NULL, ...)
+    
+    signature <- as.raw(c(0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a))
+    if (length(data) < 8L || !identical(data[1:8], signature))
+        stop("Data does not appear to be in PNG format")
+    
+    .Call(C_base64_encode, data, "data:image/png;base64,")
+}
