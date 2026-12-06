@@ -10,7 +10,10 @@ readPng(file)
 \method{print}{loder}(x, ...)
 }
 \arguments{
-\item{file}{A character string giving the file name to read from.}
+\item{file}{A character string giving the file name to read from, a raw
+vector containing PNG data, or a \code{\link{connection}} to read PNG
+data from. Connections that are not already open are opened in binary
+mode, and closed again afterwards.}
 
 \item{x}{An object of class \code{"loder"}.}
 
@@ -24,7 +27,8 @@ readPng(file)
 Read an image from a PNG file and convert the pixel data into an R array.
 }
 \details{
-The LodePNG library is used to read the PNG file at the specified path.
+The LodePNG library is used to read the PNG file at the specified path, or
+PNG data held in memory as a raw vector or available from a connection.
 LodePNG can handle a wide variety of subformats and bit depths, but the
 output of this function is currently standardised to an integer-mode array
 with 8-bit range, i.e. between 0 and 255, and \code{range} and (for images
@@ -40,6 +44,10 @@ path <- system.file("extdata", "pngsuite", package="loder")
 image <- readPng(file.path(path, "basn6a08.png"))
 print(image)
 attributes(image)
+
+# PNG data in memory can also be read
+data <- readBin(file.path(path, "basn6a08.png"), "raw", 1e4)
+readPng(data)
 
 }
 \seealso{

@@ -4,12 +4,15 @@
 \alias{writePng}
 \title{Write a PNG file}
 \usage{
-writePng(image, file, ..., compression = 4L, interlace = FALSE)
+writePng(image, file = NULL, ..., compression = 4L, interlace = FALSE)
 }
 \arguments{
 \item{image}{An array containing the pixel data.}
 
-\item{file}{A character string giving the file name to write to.}
+\item{file}{A character string giving the file name to write to, or a
+\code{\link{connection}}. Connections that are not already open are opened
+in binary mode, and closed again afterwards. If \code{NULL}, the default,
+the encoded PNG data is returned as a raw vector instead.}
 
 \item{...}{Additional metadata elements, which override equivalently named
 attributes of \code{image}. See Details.}
@@ -20,13 +23,15 @@ compression, fastest) and 6 (maximum compression, slowest).}
 \item{interlace}{Logical value: should the image be interlaced?}
 }
 \value{
-The \code{file} argument, invisibly.
+The \code{file} argument, invisibly, or a raw vector containing the
+  PNG data, if \code{file} is \code{NULL}.
 }
 \description{
 Write a numeric or logical array to a PNG file.
 }
 \details{
-The LodePNG library is used to write a PNG file at the specified path. The
+The LodePNG library is used to write a PNG file at the specified path, or
+to a connection, or to encode the image in memory as a raw vector. The
 source data should be of logical, integer or numeric mode. Metadata
 attributes of the image will be stored where applicable, and may be
 overwritten using named arguments. LodePNG will choose the bit depth of the
@@ -61,6 +66,17 @@ the image.
     UTF-8 \code{iTXt} chunks.}
 }
 Dimensions are always taken from the image, and cannot be modified here.
+}
+\examples{
+image <- array(1:256, c(16,16))
+
+# Write to a temporary file
+writePng(image, tempfile(fileext=".png"))
+
+# Encode in memory, e.g. for embedding in HTML, and decode again
+data <- writePng(image)
+readPng(data)
+
 }
 \seealso{
 \code{\link{readPng}} for reading images.

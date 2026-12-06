@@ -10,7 +10,9 @@ inspectPng(file)
 \method{print}{lodermeta}(x, ...)
 }
 \arguments{
-\item{file}{A character string giving the file name to read from.}
+\item{file}{A character string giving the file name to read from, a raw
+vector containing PNG data, or a \code{\link{connection}} to read PNG
+data from.}
 
 \item{x}{An object of class \code{"lodermeta"}.}
 
@@ -24,16 +26,22 @@ inspectPng(file)
 Inspect a PNG file, returning parsed metadata relating to it.
 }
 \details{
-The LodePNG library is used to parse the PNG file at the specified path.
-The result is a string like the input, but of class \code{"lodermeta"} and
-with several attributes set describing the file's contents. There is a
-\code{print} method for these objects. Only the file's metadata chunks are
-read, so this is much faster than \code{\link{readPng}} for large images,
-but it follows that problems with the pixel data will not be detected.
+The LodePNG library is used to parse the PNG file at the specified path, or
+PNG data held in memory as a raw vector or available from a connection. The
+result is a string like the input, but of class \code{"lodermeta"} and with
+several attributes set describing the file's contents. (For raw vectors the
+string is \code{NA}, and for connections it is the connection's
+description.) There is a \code{print} method for these objects. Only the
+file's metadata chunks are read, so this is much faster than
+\code{\link{readPng}} for large images, but it follows that problems with
+the pixel data will not be detected.
 }
 \examples{
 path <- system.file("extdata", "pngsuite", package="loder")
 inspectPng(file.path(path, "basn6a08.png"))
+
+# Metadata can also be read from PNG data in memory
+inspectPng(writePng(array(1:256, c(16,16))))
 
 }
 \seealso{

@@ -2,14 +2,19 @@
 #' 
 #' Inspect a PNG file, returning parsed metadata relating to it.
 #' 
-#' The LodePNG library is used to parse the PNG file at the specified path.
-#' The result is a string like the input, but of class \code{"lodermeta"} and
-#' with several attributes set describing the file's contents. There is a
-#' \code{print} method for these objects. Only the file's metadata chunks are
-#' read, so this is much faster than \code{\link{readPng}} for large images,
-#' but it follows that problems with the pixel data will not be detected.
+#' The LodePNG library is used to parse the PNG file at the specified path, or
+#' PNG data held in memory as a raw vector or available from a connection. The
+#' result is a string like the input, but of class \code{"lodermeta"} and with
+#' several attributes set describing the file's contents. (For raw vectors the
+#' string is \code{NA}, and for connections it is the connection's
+#' description.) There is a \code{print} method for these objects. Only the
+#' file's metadata chunks are read, so this is much faster than
+#' \code{\link{readPng}} for large images, but it follows that problems with
+#' the pixel data will not be detected.
 #' 
-#' @param file A character string giving the file name to read from.
+#' @param file A character string giving the file name to read from, a raw
+#'   vector containing PNG data, or a \code{\link{connection}} to read PNG
+#'   data from.
 #' @param x An object of class \code{"lodermeta"}.
 #' @param ... Additional arguments (which are ignored).
 #' @return \code{inspectPng} returns a character vector of class
@@ -19,11 +24,22 @@
 #' path <- system.file("extdata", "pngsuite", package="loder")
 #' inspectPng(file.path(path, "basn6a08.png"))
 #' 
+#' # Metadata can also be read from PNG data in memory
+#' inspectPng(writePng(array(1:256, c(16,16))))
+#' 
 #' @seealso \code{readPng} to read the pixel values.
 #' 
 #' @export
 inspectPng <- function (file)
 {
+    if (inherits(file, "connection"))
+    {
+        # Get the description first, because closing a connection destroys it
+        description <- summary(file)$description
+        result <- .Call(C_read_png, .readConnection(file), FALSE)
+        result[] <- description
+        return (result)
+    }
     .Call(C_read_png, .checkFile(file), FALSE)
 }
 
@@ -48,7 +64,7 @@ print.lodermeta <- function (x, ...)
     textString <- paste0("- ", textLength, ifelse(is.null(textNames) || all(textNames==""), " unnamed", " named"), " text chunk", ifelse(textLength==1,"","s"))
     
     # Dimensions are reported in the same order as the array, i.e. height x width
-    lines <- c(paste0("PNG file: ", as.character(x)),
+    lines <- c(if (is.na(x)) "PNG data in memory" else paste0("PNG file: ", as.character(x)),
                paste0("- ", attr(x,"height"), " x ", attr(x,"width"), " pixels, ", ifelse(attr(x,"interlaced"),"interlaced, ",""), channelString),
                paste0("- ", depthString, " (uncompressed data size ", size(totalBytes), "; file size is ", size(attr(x,"filesize")), ")"))
     
@@ -70,7 +86,8 @@ print.lodermeta <- function (x, ...)
 #' 
 #' Read an image from a PNG file and convert the pixel data into an R array.
 #' 
-#' The LodePNG library is used to read the PNG file at the specified path.
+#' The LodePNG library is used to read the PNG file at the specified path, or
+#' PNG data held in memory as a raw vector or available from a connection.
 #' LodePNG can handle a wide variety of subformats and bit depths, but the
 #' output of this function is currently standardised to an integer-mode array
 #' with 8-bit range, i.e. between 0 and 255, and \code{range} and (for images
@@ -81,7 +98,10 @@ print.lodermeta <- function (x, ...)
 #' \code{dpi} and \code{pixdim} attributes give the resolution along the x
 #' (width) axis first, which is the second dimension of the array.
 #' 
-#' @param file A character string giving the file name to read from.
+#' @param file A character string giving the file name to read from, a raw
+#'   vector containing PNG data, or a \code{\link{connection}} to read PNG
+#'   data from. Connections that are not already open are opened in binary
+#'   mode, and closed again afterwards.
 #' @param x An object of class \code{"loder"}.
 #' @param ... Additional arguments (which are ignored).
 #' @return \code{readPng} returns an integer-mode array of class
@@ -93,6 +113,10 @@ print.lodermeta <- function (x, ...)
 #' print(image)
 #' attributes(image)
 #' 
+#' # PNG data in memory can also be read
+#' data <- readBin(file.path(path, "basn6a08.png"), "raw", 1e4)
+#' readPng(data)
+#' 
 #' @seealso \code{inspectPng} to read only metadata from the file. In addition,
 #'   the \code{readPNG} function in the venerable \code{png} package offers
 #'   similar functionality to \code{readPng}, but relies on an external
@@ -102,6 +126,8 @@ print.lodermeta <- function (x, ...)
 #' @export
 readPng <- function (file)
 {
+    if (inherits(file, "connection"))
+        file <- .readConnection(file)
     .Call(C_read_png, .checkFile(file), TRUE)
 }
 
@@ -118,7 +144,8 @@ print.loder <- function (x, ...)
 #' 
 #' Write a numeric or logical array to a PNG file.
 #'
-#' The LodePNG library is used to write a PNG file at the specified path. The
+#' The LodePNG library is used to write a PNG file at the specified path, or
+#' to a connection, or to encode the image in memory as a raw vector. The
 #' source data should be of logical, integer or numeric mode. Metadata
 #' attributes of the image will be stored where applicable, and may be
 #' overwritten using named arguments. LodePNG will choose the bit depth of the
@@ -155,20 +182,41 @@ print.loder <- function (x, ...)
 #' Dimensions are always taken from the image, and cannot be modified here.
 #' 
 #' @param image An array containing the pixel data.
-#' @param file A character string giving the file name to write to.
+#' @param file A character string giving the file name to write to, or a
+#'   \code{\link{connection}}. Connections that are not already open are opened
+#'   in binary mode, and closed again afterwards. If \code{NULL}, the default,
+#'   the encoded PNG data is returned as a raw vector instead.
 #' @param ... Additional metadata elements, which override equivalently named
 #'   attributes of \code{image}. See Details.
 #' @param compression Compression level, an integer value between 0 (no
 #'   compression, fastest) and 6 (maximum compression, slowest).
 #' @param interlace Logical value: should the image be interlaced?
-#' @return The \code{file} argument, invisibly.
+#' @return The \code{file} argument, invisibly, or a raw vector containing the
+#'   PNG data, if \code{file} is \code{NULL}.
+#' 
+#' @examples
+#' image <- array(1:256, c(16,16))
+#' 
+#' # Write to a temporary file
+#' writePng(image, tempfile(fileext=".png"))
+#' 
+#' # Encode in memory, e.g. for embedding in HTML, and decode again
+#' data <- writePng(image)
+#' readPng(data)
 #' 
 #' @seealso \code{\link{readPng}} for reading images.
 #' 
 #' @export
-writePng <- function (image, file, ..., compression = 4L, interlace = FALSE)
+writePng <- function (image, file = NULL, ..., compression = 4L, interlace = FALSE)
 {
-    file <- .checkFile(file)
+    con <- NULL
+    if (inherits(file, "connection"))
+    {
+        con <- file
+        file <- NULL
+    }
+    else if (!is.null(file))
+        file <- .checkFile(file)
     if (!is.numeric(compression) || length(compression) != 1L || !isTRUE(compression %in% 0:6))
         stop("Compression level must be a single integer between 0 and 6")
     
@@ -211,14 +259,58 @@ writePng <- function (image, file, ..., compression = 4L, interlace = FALSE)
         metadata[["text"]] <- structure(enc2utf8(values), names=latin1Keys)
     }
     
-    .Call(C_write_png, image, metadata, file, as.integer(compression), isTRUE(as.logical(interlace)))
-    invisible(file)
+    result <- .Call(C_write_png, image, metadata, file, as.integer(compression), isTRUE(as.logical(interlace)))
+    if (!is.null(con))
+    {
+        .writeConnection(con, result)
+        invisible(con)
+    }
+    else if (is.null(file))
+        result
+    else
+        invisible(file)
 }
 
 # Check that a file name is a single, non-missing string, and expand any tilde
+# Raw vectors pass through as-is
 .checkFile <- function (file)
 {
+    if (is.raw(file))
+        return (file)
     if (!is.character(file) || length(file) != 1L || is.na(file) || !nzchar(file))
         stop("File name must be a single, non-missing, non-empty string")
     path.expand(file)
+}
+
+# Read all available data from a connection, opening (and afterwards closing) it in binary mode if necessary
+.readConnection <- function (con)
+{
+    if (!isOpen(con))
+    {
+        open(con, "rb")
+        on.exit(close(con))
+    }
+    chunks <- list()
+    repeat
+    {
+        chunk <- readBin(con, "raw", 65536L)
+        if (length(chunk) == 0L)
+            break
+        chunks[[length(chunks) + 1L]] <- chunk
+    }
+    if (length(chunks) == 0L)
+        raw(0)
+    else
+        do.call(c, chunks)
+}
+
+# Write raw data to a connection, opening (and afterwards closing) it in binary mode if necessary
+.writeConnection <- function (con, data)
+{
+    if (!isOpen(con))
+    {
+        open(con, "wb")
+        on.exit(close(con))
+    }
+    writeBin(data, con)
 }

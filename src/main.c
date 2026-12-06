@@ -199,6 +199,17 @@ static const char * get_filename (SEXP file)
     return Rf_translateChar(STRING_ELT(file,0));
 }
 
+// Describe the source of PNG data for error messages: a quoted file name, or a generic description for raw vectors
+static const char * describe_source (const char *filename)
+{
+    if (filename == NULL)
+        return "PNG data";
+    const size_t length = strlen(filename) + 3;
+    char *description = R_alloc(length, 1);
+    snprintf(description, length, "\"%s\"", filename);
+    return description;
+}
+
 // Retrieve a range-type attribute (a numeric 2-vector, in either order) into min and max. Returns FALSE if the
 // attribute is not set, or doesn't have length 2
 static Rboolean get_range_attrib (SEXP metadata, const char *name, double *min, double *max)
@@ -240,18 +251,30 @@ static SEXP read_png_body (void *ptr)
     const LodePNGInfo *info = &state->info_png;
     unsigned error;
     unsigned width, height, channels = 0;
+    const unsigned char *png;
     size_t png_size;
+    const char *filename = NULL;
     
-    // Read the file into memory
-    const char *filename = get_filename(args->file);
-    error = lodepng_load_file(&args->resources.png, &png_size, filename);
-    if (error)
-        Rf_error("Failed to read \"%s\": %s", filename, lodepng_error_text(error));
+    // Use the data in a raw vector directly, or read the file into memory
+    if (TYPEOF(args->file) == RAWSXP)
+    {
+        png = RAW(args->file);
+        png_size = (size_t) XLENGTH(args->file);
+    }
+    else
+    {
+        filename = get_filename(args->file);
+        error = lodepng_load_file(&args->resources.png, &png_size, filename);
+        if (error)
+            Rf_error("Failed to read \"%s\": %s", filename, lodepng_error_text(error));
+        png = args->resources.png;
+    }
+    const char *source = describe_source(filename);
     
     // Read basic metadata from the image blob
-    error = lodepng_inspect(&width, &height, state, args->resources.png, png_size);
+    error = lodepng_inspect(&width, &height, state, png, png_size);
     if (error)
-        Rf_error("Failed to read \"%s\": %s", filename, lodepng_error_text(error));
+        Rf_error("Failed to read %s: %s", source, lodepng_error_text(error));
     
     // Figure out the number of channels
     switch (info->color.colortype)
@@ -274,7 +297,7 @@ static SEXP read_png_body (void *ptr)
         break;
         
         default:
-        Rf_error("Failed to read \"%s\": unexpected colour type", filename);
+        Rf_error("Failed to read %s: unexpected colour type", source);
     }
     
     SEXP image, dim, class, asp, dpi, pixdim, text_keys, text_vals;
@@ -286,13 +309,14 @@ static SEXP read_png_body (void *ptr)
         // Set the required colour type and bit depth, and decode the blob
         state->info_raw.colortype = (info->color.colortype == LCT_PALETTE ? LCT_RGBA : info->color.colortype);
         state->info_raw.bitdepth = 8;
-        error = lodepng_decode(&args->resources.data, &width, &height, state, args->resources.png, png_size);
+        error = lodepng_decode(&args->resources.data, &width, &height, state, png, png_size);
         if (error)
-            Rf_error("Failed to read \"%s\": %s", filename, lodepng_error_text(error));
+            Rf_error("Failed to read %s: %s", source, lodepng_error_text(error));
         
-        // The encoded data is no longer needed
+        // The encoded data is no longer needed, if we allocated it
         free(args->resources.png);
         args->resources.png = NULL;
+        png = NULL;
         const unsigned char *data = args->resources.data;
         
         // LodePNG returns pixel data in row-major order with interleaved channels, while R arrays are column-major
@@ -341,16 +365,16 @@ static SEXP read_png_body (void *ptr)
     {
         // Read the remaining metadata chunks, without decompressing the image data. Unlike lodepng_decode(), this
         // doesn't validate the image data, but it does check each metadata chunk that LodePNG understands
-        const unsigned char *png = args->resources.png, *end = png + png_size;
+        const unsigned char *end = png + png_size;
         for (const unsigned char *chunk = lodepng_chunk_next_const(png, end); chunk < end && !lodepng_chunk_type_equals(chunk, "IEND"); chunk = lodepng_chunk_next_const(chunk, end))
         {
             error = lodepng_inspect_chunk(state, (size_t) (chunk - png), png, png_size);
             if (error)
-                Rf_error("Failed to read \"%s\": %s", filename, lodepng_error_text(error));
+                Rf_error("Failed to read %s: %s", source, lodepng_error_text(error));
         }
         
-        // We don't need the data, so just return the input vector with attributes
-        PROTECT(image = Rf_duplicate(args->file));
+        // We don't need the data, so return the file name with attributes, or NA for raw vectors
+        PROTECT(image = (filename == NULL ? Rf_ScalarString(NA_STRING) : Rf_duplicate(args->file)));
         
         // Set the object class and other basic attributes
         Rf_setAttrib(image, R_ClassSymbol, PROTECT(Rf_mkString("lodermeta")));
@@ -461,7 +485,7 @@ static SEXP write_png_body (void *ptr)
         Rf_error("Image metadata must be a list");
     unsigned width, height, channels;
     
-    const char *filename = get_filename(args->file);
+    const char *filename = (Rf_isNull(args->file) ? NULL : get_filename(args->file));
     
     // Read the image dimensions from the source object
     SEXP dim = Rf_getAttrib(image_, R_DimSymbol);
@@ -636,7 +660,15 @@ static SEXP write_png_body (void *ptr)
     if (error)
         Rf_error("Failed to encode image: %s", lodepng_error_text(error));
     
-    // Save to file
+    // Return the encoded data as a raw vector if no file name was given, or otherwise save to file
+    if (filename == NULL)
+    {
+        SEXP result = PROTECT(Rf_allocVector(RAWSXP, (R_xlen_t) png_size));
+        memcpy(RAW(result), args->resources.png, png_size);
+        UNPROTECT(1);
+        return result;
+    }
+    
     error = lodepng_save_file(args->resources.png, png_size, filename);
     if (error)
         Rf_error("Failed to write \"%s\": %s", filename, lodepng_error_text(error));
