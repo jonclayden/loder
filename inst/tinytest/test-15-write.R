@@ -156,3 +156,25 @@ con <- rawConnection(raw(0), "wb")
 expect_identical(writePng(image, con), con)
 expect_identical(rawConnectionValue(con), data)
 close(con)
+
+# 16-bit images keep their precision when written, and values are quantised to 16 bits if requested
+image <- readPng(file.path(path, "basn6a16.png"), bitdepth=16)
+expect_identical(attr(inspectPng(writePng(image, temp)),"bitdepth"), 16L)
+expect_identical(readPng(temp, bitdepth=16), image)
+expect_identical(attr(inspectPng(writePng(image, temp, bitdepth=8)),"bitdepth"), 8L)
+ramp <- matrix(seq(0, 1, length.out=1000), 25, 40)
+expect_identical(c(readPng(writePng(ramp, temp, bitdepth=16), bitdepth=16)), as.integer(round(c(ramp) * 65535)))
+expect_identical(attr(inspectPng(writePng(ramp * 255, temp, bitdepth=16, range=c(0,255))),"bitdepth"), 16L)
+# Values that are representable at 8 bits are stored that way by LodePNG, without loss
+expect_identical(attr(inspectPng(writePng(readPng(file.path(path,"basn0g08.png"), bitdepth=16), temp)),"bitdepth"), 8L)
+expect_error(writePng(ramp, temp, bitdepth=12), "Bit depth")
+expect_error(writePng(ramp, temp, bitdepth="16"), "Bit depth")
+
+# Native rasters can be written, and round-trip exactly
+native <- readPng(file.path(path, "basn6a08.png"), native=TRUE)
+expect_identical(readPng(writePng(native), native=TRUE), native)
+expect_identical(readPng(writePng(native)), readPng(file.path(path, "basn6a08.png")))
+native <- readPng(file.path(path, "basn2c08.png"), native=TRUE)
+expect_identical(attr(inspectPng(writePng(native)),"channels"), 3L)
+expect_error(writePng(native, temp, bitdepth=16), "Native")
+expect_error(writePng(structure(as.numeric(native), dim=dim(native), class="nativeRaster"), temp), "integer")

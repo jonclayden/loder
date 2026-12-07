@@ -75,3 +75,35 @@ expect_stdout(print(metadata), "PNG data in memory")
 expect_equal(as.character(inspectPng(file(file))), file)
 expect_error(readPng(data[1:50]), "PNG data")
 expect_error(readPng(raw(0)), "PNG data")
+
+# 16-bit images can be read at full precision; the default is still 8-bit
+path <- system.file("extdata", "pngsuite", package="loder")
+image8 <- readPng(file.path(path, "basn0g16.png"))
+image16 <- readPng(file.path(path, "basn0g16.png"), bitdepth=16)
+expect_identical(attr(image8,"bitdepth"), 8L)
+expect_identical(attr(image16,"bitdepth"), 16L)
+expect_identical(attr(image16,"range"), c(0L,65535L))
+expect_true(max(image16) > 255L)
+expect_true(all(abs(round(unclass(image16) / 257) - unclass(image8)) <= 1))
+expect_identical(attr(readPng(file.path(path,"basn6a16.png"), bitdepth=16),"alpharange"), c(0L,65535L))
+expect_identical(readPng(file.path(path,"basn0g16.png"), bitdepth=NA), image16)
+expect_identical(readPng(file.path(path,"basn0g08.png"), bitdepth=NA), readPng(file.path(path,"basn0g08.png")))
+# 8-bit images are scaled up when read at 16 bits
+expect_identical(c(readPng(file.path(path,"basn0g08.png"), bitdepth=16)), c(readPng(file.path(path,"basn0g08.png"))) * 257L)
+expect_error(readPng(file.path(path,"basn0g08.png"), bitdepth=12), "Bit depth")
+expect_error(readPng(file.path(path,"basn0g08.png"), bitdepth="16"), "Bit depth")
+
+# Native rasters pack 8-bit RGBA values with red in the lowest byte, in row-major order, with opaque alpha if needed
+native <- readPng(file.path(path, "basn6a08.png"), native=TRUE)
+image <- readPng(file.path(path, "basn6a08.png"))
+expect_inherits(native, "nativeRaster")
+expect_identical(dim(native), dim(image)[1:2])
+expect_identical(attr(native,"channels"), 4L)
+# Pixels are stored row by row, so the pixel at row i and column j is element (i-1)*ncol+j
+pixel <- function (x, i, j) { x <- unclass(x)[(i-1)*ncol(x)+j]; c(bitwAnd(x,255L), bitwAnd(bitwShiftR(x,8L),255L), bitwAnd(bitwShiftR(x,16L),255L), bitwAnd(bitwShiftR(x,24L),255L)) }
+expect_identical(pixel(native,3,7), image[3,7,])
+expect_identical(pixel(native,7,3), image[7,3,])
+native <- readPng(file.path(path, "basn2c08.png"), native=TRUE)
+expect_identical(attr(native,"channels"), 3L)
+expect_identical(pixel(native,5,2), c(readPng(file.path(path,"basn2c08.png"))[5,2,], 255L))
+expect_identical(attr(readPng(file.path(path,"cdun2c08.png"), native=TRUE),"dpi"), attr(readPng(file.path(path,"cdun2c08.png")),"dpi"))

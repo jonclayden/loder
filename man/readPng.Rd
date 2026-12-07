@@ -5,7 +5,7 @@
 \alias{print.loder}
 \title{Read a PNG file}
 \usage{
-readPng(file)
+readPng(file, bitdepth = 8L, native = FALSE)
 
 \method{print}{loder}(x, ...)
 }
@@ -15,13 +15,21 @@ vector containing PNG data, or a \code{\link{connection}} to read PNG
 data from. Connections that are not already open are opened in binary
 mode, and closed again afterwards.}
 
+\item{bitdepth}{The bit depth of the result: 8 or 16, or \code{NA} to use
+16 for 16-bit images and 8 otherwise. Images are scaled to the requested
+depth if necessary. Ignored if \code{native} is \code{TRUE}.}
+
+\item{native}{Logical value: should the result be a \code{"nativeRaster"}
+object, rather than an array?}
+
 \item{x}{An object of class \code{"loder"}.}
 
 \item{...}{Additional arguments (which are ignored).}
 }
 \value{
 \code{readPng} returns an integer-mode array of class
-  \code{"loder"}. The \code{print} method is called for its side-effect.
+  \code{"loder"}, or a \code{"nativeRaster"} object. The \code{print}
+  method is called for its side-effect.
 }
 \description{
 Read an image from a PNG file and convert the pixel data into an R array.
@@ -30,10 +38,21 @@ Read an image from a PNG file and convert the pixel data into an R array.
 The LodePNG library is used to read the PNG file at the specified path, or
 PNG data held in memory as a raw vector or available from a connection.
 LodePNG can handle a wide variety of subformats and bit depths, but the
-output of this function is currently standardised to an integer-mode array
-with 8-bit range, i.e. between 0 and 255, and \code{range} and (for images
-with an alpha channel) \code{alpharange} attributes are set to reflect
-this. Attributes specifying the
+output of this function is standardised to an integer-mode array with either
+8-bit range, i.e. between 0 and 255, or 16-bit range, between 0 and 65535,
+depending on the \code{bitdepth} argument. The \code{range},
+\code{bitdepth} and (for images with an alpha channel) \code{alpharange}
+attributes are set to reflect this. Palette images are expanded to RGBA.
+
+Alternatively, if \code{native} is \code{TRUE}, the result is a
+\code{"nativeRaster"} object: an integer matrix with one element per pixel,
+with 8-bit RGBA values packed into each integer. This is R's own internal
+representation for bitmap images, which can be drawn efficiently with
+\code{\link{rasterImage}} or \code{\link[grid]{grid.raster}}, and is also
+returned by \code{\link{dev.capture}}. The \code{channels} attribute
+gives the number of channels in the original image.
+
+In either case, attributes specifying the
 background colour, spatial resolution and/or aspect ratio are attached to
 the result if this information is stored with the image. Note that the
 \code{dpi} and \code{pixdim} attributes give the resolution along the x
@@ -48,6 +67,13 @@ attributes(image)
 # PNG data in memory can also be read
 data <- readBin(file.path(path, "basn6a08.png"), "raw", 1e4)
 readPng(data)
+
+# Read a 16-bit image at full precision, or as a native raster for drawing
+image16 <- readPng(file.path(path, "basn6a16.png"), bitdepth=16)
+range(image16)
+raster <- readPng(file.path(path, "basn6a16.png"), native=TRUE)
+plot(0:1, 0:1, type="n")
+rasterImage(raster, 0, 0, 1, 1)
 
 }
 \seealso{

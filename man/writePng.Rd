@@ -32,10 +32,14 @@ Write a numeric or logical array to a PNG file.
 \details{
 The LodePNG library is used to write a PNG file at the specified path, or
 to a connection, or to encode the image in memory as a raw vector. The
-source data should be of logical, integer or numeric mode. Metadata
+source data should be of logical, integer or numeric mode, or a
+\code{"nativeRaster"} object such as that returned by
+\code{\link{dev.capture}} or \code{readPng(..., native=TRUE)}. Metadata
 attributes of the image will be stored where applicable, and may be
-overwritten using named arguments. LodePNG will choose the bit depth of the
-final image.
+overwritten using named arguments. Data are quantised to 8 or 16 bits per
+sample, according to the \code{bitdepth} attribute, but LodePNG will choose
+the final bit depth and colour type of the file, using the smallest that can
+represent the image without loss.
 
 Attributes which are currently stored are as follows. In each case an
 argument of the appropriate name can be used to override a value stored with
@@ -46,6 +50,10 @@ the image.
     range will be clipped. If this is missing, the range is 0 to 1 for
     logical images, and otherwise the range of the finite values in the
     colour (i.e., non-alpha) channels. Missing values are written as 0.}
+  \item{\code{bitdepth}}{The number of bits per sample that the data are
+    quantised to: 8 (the default) or 16. Images read with
+    \code{\link{readPng}} carry this attribute, so their precision is
+    preserved when they are written back.}
   \item{\code{alpharange}}{A numeric 2-vector giving the values that
     correspond to full transparency and full opacity in the alpha channel,
     if there is one. Defaults to the value of \code{range}. This allows
@@ -66,6 +74,8 @@ the image.
     UTF-8 \code{iTXt} chunks.}
 }
 Dimensions are always taken from the image, and cannot be modified here.
+The \code{range}, \code{alpharange} and \code{bitdepth} attributes are
+not used for native rasters, which are always 8-bit.
 }
 \examples{
 image <- array(1:256, c(16,16))

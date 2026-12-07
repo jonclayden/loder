@@ -113,22 +113,22 @@ static inline double get_value (const double *real_ptr, const int *int_ptr, cons
     return (value == NA_INTEGER ? NA_REAL : (double) value);
 }
 
-// Quantise a value to 8 bits given the window minimum and width. Missing values map to zero, and a zero-width window
-// becomes a threshold at the minimum
-static unsigned char quantise (const double value, const double min, const double range_width)
+// Quantise a value to the range 0 to max_value, given the window minimum and width. Missing values map to zero, and
+// a zero-width window becomes a threshold at the minimum
+static unsigned quantise (const double value, const double min, const double range_width, const unsigned max_value)
 {
     if (ISNAN(value))
         return 0;
     else if (range_width <= 0.0)
-        return (value > min ? 255 : 0);
+        return (value > min ? max_value : 0);
     
-    const double scaled = round((value - min) / range_width * 255.0);
+    const double scaled = round((value - min) / range_width * (double) max_value);
     if (scaled < 0.0)
         return 0;
-    else if (scaled > 255.0)
-        return 255;
+    else if (scaled > (double) max_value)
+        return max_value;
     else
-        return (unsigned char) scaled;
+        return (unsigned) scaled;
 }
 
 // Resources allocated on the C heap, which must be released even if an R error occurs
@@ -242,8 +242,14 @@ static unsigned to_phys_value (const double value, const char *name)
 typedef struct {
     png_resources resources;
     SEXP file;
-    Rboolean require_data;
+    int mode;
+    int bitdepth;
 } read_args;
+
+// Modes for read_png(): metadata only, an integer array, or a native raster
+#define READ_METADATA   0
+#define READ_ARRAY      1
+#define READ_NATIVE     2
 
 static SEXP read_png_body (void *ptr)
 {
@@ -305,11 +311,46 @@ static SEXP read_png_body (void *ptr)
     char background[8] = "";
     const R_xlen_t length = (R_xlen_t) width * height * channels;
     
-    if (args->require_data)
+    if (args->mode == READ_NATIVE)
     {
-        // Set the required colour type and bit depth, and decode the blob
-        state->info_raw.colortype = (info->color.colortype == LCT_PALETTE ? LCT_RGBA : info->color.colortype);
+        // Native rasters are always 8-bit RGBA
+        state->info_raw.colortype = LCT_RGBA;
         state->info_raw.bitdepth = 8;
+        error = lodepng_decode(&args->resources.data, &width, &height, state, png, png_size);
+        if (error)
+            Rf_error("Failed to read %s: %s", source, lodepng_error_text(error));
+        free(args->resources.png);
+        args->resources.png = NULL;
+        png = NULL;
+        
+        // Each pixel is packed into an integer, with red in the lowest byte and alpha in the highest (as with
+        // R_RGBA()), in row-major order. Signed and unsigned ints may alias, so we write through an unsigned pointer
+        const unsigned char *data_ptr = args->resources.data;
+        const size_t n_pixels = (size_t) width * height;
+        PROTECT(image = Rf_allocVector(INTSXP, (R_xlen_t) n_pixels));
+        unsigned int *image_ptr = (unsigned int *) INTEGER(image);
+        for (size_t l=0; l<n_pixels; l++, data_ptr += 4)
+            image_ptr[l] = (unsigned) data_ptr[0] | ((unsigned) data_ptr[1] << 8) | ((unsigned) data_ptr[2] << 16) | ((unsigned) data_ptr[3] << 24);
+        
+        PROTECT(dim = Rf_allocVector(INTSXP,2));
+        INTEGER(dim)[0] = height;
+        INTEGER(dim)[1] = width;
+        Rf_setAttrib(image, R_DimSymbol, dim);
+        Rf_setAttrib(image, R_ClassSymbol, PROTECT(Rf_mkString("nativeRaster")));
+        Rf_setAttrib(image, Rf_install("channels"), PROTECT(Rf_ScalarInteger(channels)));
+        UNPROTECT(3);
+    }
+    else if (args->mode == READ_ARRAY)
+    {
+        // Set the required colour type and bit depth (8 or 16, or matching the file if zero), and decode the blob.
+        // LodePNG can't convert greyscale images to 16 bits, so images that aren't already 16-bit are always decoded
+        // at 8 bits, and scaled up afterwards if necessary, by a factor of 257 (as LodePNG does for colour images)
+        const unsigned bitdepth = (args->bitdepth == 16 || (args->bitdepth == 0 && info->color.bitdepth == 16)) ? 16 : 8;
+        const unsigned decode_bitdepth = (info->color.bitdepth == 16 ? bitdepth : 8);
+        const int scale = (bitdepth == decode_bitdepth ? 1 : 257);
+        const unsigned max_value = (1u << bitdepth) - 1;
+        state->info_raw.colortype = (info->color.colortype == LCT_PALETTE ? LCT_RGBA : info->color.colortype);
+        state->info_raw.bitdepth = decode_bitdepth;
         error = lodepng_decode(&args->resources.data, &width, &height, state, png, png_size);
         if (error)
             Rf_error("Failed to read %s: %s", source, lodepng_error_text(error));
@@ -321,17 +362,28 @@ static SEXP read_png_body (void *ptr)
         const unsigned char *data = args->resources.data;
         
         // LodePNG returns pixel data in row-major order with interleaved channels, while R arrays are column-major
-        // with channels last. Loop in R's order, so that the (larger) output is written contiguously
+        // with channels last. Loop in R's order, so that the (larger) output is written contiguously. 16-bit samples
+        // are big-endian
         PROTECT(image = Rf_allocVector(INTSXP,length));
         int *image_ptr = INTEGER(image);
-        const size_t row_stride = (size_t) width * channels;
+        const size_t sample_bytes = decode_bitdepth / 8;
+        const size_t pixel_stride = (size_t) channels * sample_bytes;
+        const size_t row_stride = (size_t) width * pixel_stride;
         for (unsigned k=0; k<channels; k++)
         {
             for (unsigned j=0; j<width; j++)
             {
-                const unsigned char *data_ptr = data + (size_t) j * channels + k;
-                for (unsigned i=0; i<height; i++, data_ptr += row_stride)
-                    *image_ptr++ = (int) *data_ptr;
+                const unsigned char *data_ptr = data + (size_t) j * pixel_stride + k * sample_bytes;
+                if (decode_bitdepth == 8)
+                {
+                    for (unsigned i=0; i<height; i++, data_ptr += row_stride)
+                        *image_ptr++ = (int) *data_ptr * scale;
+                }
+                else
+                {
+                    for (unsigned i=0; i<height; i++, data_ptr += row_stride)
+                        *image_ptr++ = ((int) data_ptr[0] << 8) | (int) data_ptr[1];
+                }
             }
         }
         
@@ -349,18 +401,19 @@ static SEXP read_png_body (void *ptr)
         SET_STRING_ELT(class, 1, Rf_mkChar("array"));
         Rf_setAttrib(image, R_ClassSymbol, class);
         
-        // Set the theoretical range of the data
+        // Set the theoretical range of the data, and the bit depth that it corresponds to
         SEXP range;
         PROTECT(range = Rf_allocVector(INTSXP,2));
         INTEGER(range)[0] = 0;
-        INTEGER(range)[1] = 255;
+        INTEGER(range)[1] = (int) max_value;
         Rf_setAttrib(image, Rf_install("range"), range);
+        Rf_setAttrib(image, Rf_install("bitdepth"), PROTECT(Rf_ScalarInteger((int) bitdepth)));
         
         // The alpha channel, if present, is always on the same scale
         if (channels == 2 || channels == 4)
             Rf_setAttrib(image, Rf_install("alpharange"), range);
         
-        UNPROTECT(3);
+        UNPROTECT(4);
     }
     else
     {
@@ -457,12 +510,17 @@ static SEXP read_png_body (void *ptr)
     return image;
 }
 
-SEXP read_png (SEXP file_, SEXP require_data_)
+SEXP read_png (SEXP file_, SEXP mode_, SEXP bitdepth_)
 {
     // All the work is done by read_png_body(), with C heap memory freed afterwards whether or not an error occurs
     read_args args;
     args.file = file_;
-    args.require_data = (Rf_asLogical(require_data_) == TRUE);
+    args.mode = Rf_asInteger(mode_);
+    args.bitdepth = Rf_asInteger(bitdepth_);
+    if (args.mode < READ_METADATA || args.mode > READ_NATIVE)
+        Rf_error("Invalid read mode");
+    if (args.bitdepth != 0 && args.bitdepth != 8 && args.bitdepth != 16)
+        Rf_error("Bit depth must be 8 or 16");
     init_resources(&args.resources);
     return R_ExecWithCleanup(read_png_body, &args, cleanup_resources, &args.resources);
 }
@@ -488,13 +546,16 @@ static SEXP write_png_body (void *ptr)
     
     const char *filename = (Rf_isNull(args->file) ? NULL : get_filename(args->file));
     
+    // Native rasters are integer matrices of packed 8-bit RGBA values, stored in row-major order
+    const Rboolean is_native = Rf_inherits(image_, "nativeRaster");
+    
     // Read the image dimensions from the source object
     SEXP dim = Rf_getAttrib(image_, R_DimSymbol);
     if (Rf_isNull(dim))
         Rf_error("Image does not have a \"dim\" attribute");
     const int n_dims = Rf_length(dim);
-    if (n_dims < 2 || n_dims > 3)
-        Rf_error("Image must have two or three dimensions");
+    if (n_dims < 2 || n_dims > 3 || (is_native && n_dims != 2))
+        Rf_error("Image must have two or three dimensions (or two for native rasters)");
     const int *dim_ptr = INTEGER(dim);
     if (dim_ptr[0] < 1 || dim_ptr[1] < 1)
         Rf_error("Image must have nonzero width and height");
@@ -502,81 +563,125 @@ static SEXP write_png_body (void *ptr)
         Rf_error("Image must have between 1 and 4 channels");
     height = (unsigned) dim_ptr[0];
     width = (unsigned) dim_ptr[1];
-    channels = (n_dims == 3 ? (unsigned) dim_ptr[2] : 1u);
+    channels = (is_native ? 4u : (n_dims == 3 ? (unsigned) dim_ptr[2] : 1u));
+    
+    // Check for a bit depth, which may be 8 (the default) or 16
+    unsigned bitdepth = 8;
+    SEXP bitdepth_ = get_metadata(metadata, "bitdepth");
+    if (!Rf_isNull(bitdepth_))
+    {
+        const double value = (Rf_isNumeric(bitdepth_) && Rf_length(bitdepth_) == 1) ? Rf_asReal(bitdepth_) : NA_REAL;
+        if (value != 8.0 && value != 16.0)
+            Rf_error("Bit depth must be 8 or 16");
+        bitdepth = (unsigned) value;
+    }
+    if (is_native && bitdepth != 8)
+        Rf_error("Native rasters can only be written with a bit depth of 8");
+    const size_t sample_bytes = bitdepth / 8;
     
     // Check that the image data is numeric or logical; values are converted to double as needed, to avoid a copy
     const int image_type = TYPEOF(image_);
-    if (image_type != INTSXP && image_type != LGLSXP && image_type != REALSXP)
-        Rf_error("Image data must be numeric or logical");
-    if (Rf_xlength(image_) != (R_xlen_t) width * height * channels)
+    if (is_native ? image_type != INTSXP : (image_type != INTSXP && image_type != LGLSXP && image_type != REALSXP))
+        Rf_error(is_native ? "Native raster data must be integer" : "Image data must be numeric or logical");
+    if (Rf_xlength(image_) != (R_xlen_t) width * height * (is_native ? 1 : channels))
         Rf_error("Image data length does not match its dimensions");
-    const double *real_ptr = (image_type == REALSXP ? REAL(image_) : NULL);
-    const int *int_ptr = (image_type == INTSXP ? INTEGER(image_) : (image_type == LGLSXP ? LOGICAL(image_) : NULL));
     
-    // The last channel of grey + alpha or RGBA images is the alpha channel, which may have its own range. Since
-    // channels are the last dimension, the colour channels form a contiguous block at the start of the data
-    const Rboolean has_alpha = (channels == 2 || channels == 4);
-    const R_xlen_t colour_length = (R_xlen_t) width * height * (has_alpha ? channels - 1 : channels);
-    double min = R_PosInf, max = R_NegInf, alpha_min, alpha_max;
+    unsigned error;
+    size_t png_size = (size_t) height * width * channels * sample_bytes;
+    unsigned char *data = (unsigned char *) R_alloc(png_size, 1);
     
-    // Check for a range attribute, or use a default (0 to 1 for logical data, or calculated from the colour channels)
-    if (get_range_attrib(metadata, "range", &min, &max))
-        ;
-    else if (image_type == LGLSXP)
+    if (is_native)
     {
-        min = 0.0;
-        max = 1.0;
+        // Unpack each pixel into bytes, with red in the lowest byte of the integer; the order already matches
+        const unsigned int *image_ptr = (const unsigned int *) INTEGER(image_);
+        const size_t n_pixels = (size_t) width * height;
+        unsigned char *data_ptr = data;
+        for (size_t l=0; l<n_pixels; l++)
+        {
+            const unsigned int value = image_ptr[l];
+            *data_ptr++ = (unsigned char) (value & 0xff);
+            *data_ptr++ = (unsigned char) ((value >> 8) & 0xff);
+            *data_ptr++ = (unsigned char) ((value >> 16) & 0xff);
+            *data_ptr++ = (unsigned char) ((value >> 24) & 0xff);
+        }
     }
     else
     {
-        // Missing and infinite values are excluded from the range calculation
-        for (R_xlen_t l=0; l<colour_length; l++)
+        const double *real_ptr = (image_type == REALSXP ? REAL(image_) : NULL);
+        const int *int_ptr = (image_type == INTSXP ? INTEGER(image_) : (image_type == LGLSXP ? LOGICAL(image_) : NULL));
+        
+        // The last channel of grey + alpha or RGBA images is the alpha channel, which may have its own range. Since
+        // channels are the last dimension, the colour channels form a contiguous block at the start of the data
+        const Rboolean has_alpha = (channels == 2 || channels == 4);
+        const R_xlen_t colour_length = (R_xlen_t) width * height * (has_alpha ? channels - 1 : channels);
+        double min = R_PosInf, max = R_NegInf, alpha_min, alpha_max;
+        
+        // Check for a range attribute, or use a default (0 to 1 for logical data, or calculated from the colour channels)
+        if (get_range_attrib(metadata, "range", &min, &max))
+            ;
+        else if (image_type == LGLSXP)
         {
-            const double value = get_value(real_ptr, int_ptr, l);
-            if (R_FINITE(value))
+            min = 0.0;
+            max = 1.0;
+        }
+        else
+        {
+            // Missing and infinite values are excluded from the range calculation
+            for (R_xlen_t l=0; l<colour_length; l++)
             {
-                if (value < min)
-                    min = value;
-                if (value > max)
-                    max = value;
+                const double value = get_value(real_ptr, int_ptr, l);
+                if (R_FINITE(value))
+                {
+                    if (value < min)
+                        min = value;
+                    if (value > max)
+                        max = value;
+                }
             }
+            
+            // No finite values at all
+            if (min > max)
+                min = max = 0.0;
         }
         
-        // No finite values at all
-        if (min > max)
-            min = max = 0.0;
-    }
-    
-    if (min == max)
-        Rf_warning("Image is totally flat");
-    
-    // The alpha range defaults to the colour range
-    if (!has_alpha || !get_range_attrib(metadata, "alpharange", &alpha_min, &alpha_max))
-    {
-        alpha_min = min;
-        alpha_max = max;
-    }
-    
-    const double range_width = max - min, alpha_range_width = alpha_max - alpha_min;
-    unsigned error;
-    unsigned char *data;
-    size_t png_size = (size_t) height * width * channels;
-    
-    // Convert to final unsigned char form, quantising as necessary. LodePNG expects row-major order with interleaved
-    // channels; we loop in R's order, so that the source data is read contiguously
-    data = (unsigned char *) R_alloc(png_size, 1);
-    const size_t row_stride = (size_t) width * channels;
-    R_xlen_t index = 0;
-    for (unsigned k=0; k<channels; k++)
-    {
-        const Rboolean is_alpha = (has_alpha && k == channels - 1);
-        const double channel_min = (is_alpha ? alpha_min : min);
-        const double channel_width = (is_alpha ? alpha_range_width : range_width);
-        for (unsigned j=0; j<width; j++)
+        if (min == max)
+            Rf_warning("Image is totally flat");
+        
+        // The alpha range defaults to the colour range
+        if (!has_alpha || !get_range_attrib(metadata, "alpharange", &alpha_min, &alpha_max))
         {
-            unsigned char *data_ptr = data + (size_t) j * channels + k;
-            for (unsigned i=0; i<height; i++, data_ptr += row_stride)
-                *data_ptr = quantise(get_value(real_ptr, int_ptr, index++), channel_min, channel_width);
+            alpha_min = min;
+            alpha_max = max;
+        }
+        
+        const double range_width = max - min, alpha_range_width = alpha_max - alpha_min;
+        const unsigned max_value = (1u << bitdepth) - 1;
+        
+        // Convert to final form, quantising as necessary. LodePNG expects row-major order with interleaved channels,
+        // and big-endian 16-bit samples; we loop in R's order, so that the source data is read contiguously
+        const size_t pixel_stride = (size_t) channels * sample_bytes;
+        const size_t row_stride = (size_t) width * pixel_stride;
+        R_xlen_t index = 0;
+        for (unsigned k=0; k<channels; k++)
+        {
+            const Rboolean is_alpha = (has_alpha && k == channels - 1);
+            const double channel_min = (is_alpha ? alpha_min : min);
+            const double channel_width = (is_alpha ? alpha_range_width : range_width);
+            for (unsigned j=0; j<width; j++)
+            {
+                unsigned char *data_ptr = data + (size_t) j * pixel_stride + k * sample_bytes;
+                for (unsigned i=0; i<height; i++, data_ptr += row_stride)
+                {
+                    const unsigned value = quantise(get_value(real_ptr, int_ptr, index++), channel_min, channel_width, max_value);
+                    if (bitdepth == 8)
+                        *data_ptr = (unsigned char) value;
+                    else
+                    {
+                        data_ptr[0] = (unsigned char) (value >> 8);
+                        data_ptr[1] = (unsigned char) (value & 0xff);
+                    }
+                }
+            }
         }
     }
     
@@ -588,6 +693,7 @@ static SEXP write_png_body (void *ptr)
         case 3: state->info_raw.colortype = LCT_RGB;         break;
         case 4: state->info_raw.colortype = LCT_RGBA;        break;
     }
+    state->info_raw.bitdepth = bitdepth;
     
     // Check for a background attribute, which must be of the form "#RRGGBB", and attach it to the state if present
     SEXP background = get_metadata(metadata, "background");
@@ -739,7 +845,7 @@ SEXP base64_encode (SEXP data_, SEXP prefix_)
 }
 
 static R_CallMethodDef callMethods[] = {
-    { "read_png",       (DL_FUNC) &read_png,        2 },
+    { "read_png",       (DL_FUNC) &read_png,        3 },
     { "write_png",      (DL_FUNC) &write_png,       5 },
     { "base64_encode",  (DL_FUNC) &base64_encode,   2 },
     { NULL, NULL, 0 }
