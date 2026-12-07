@@ -31,7 +31,12 @@ PNG data held in memory as a raw vector or available from a connection. The
 result is a string like the input, but of class \code{"lodermeta"} and with
 several attributes set describing the file's contents. (For raw vectors the
 string is \code{NA}, and for connections it is the connection's
-description.) There is a \code{print} method for these objects. Only the
+description.) There is a \code{print} method for these objects.
+
+The \code{channels} attribute gives the number of channels that
+\code{\link{readPng}} would return. Palette images therefore count as RGBA,
+and greyscale or RGB images with a transparent colour key (whose colour is
+given by the \code{colourkey} attribute) count as having an alpha channel. Only the
 file's metadata chunks are read, so this is much faster than
 \code{\link{readPng}} for large images, but it follows that problems with
 the pixel data will not be detected.

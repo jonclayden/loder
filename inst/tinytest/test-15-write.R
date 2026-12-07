@@ -52,8 +52,10 @@ expect_error(writePng(array(integer(0),c(4,4,0)), temp), "channels")
 # Flat images, and missing or infinite values, are handled consistently
 expect_warning(writePng(matrix(7,4,4), temp), "flat")
 expect_equal(unique(c(readPng(temp))), 0L)
-expect_equal(c(readPng(writePng(matrix(c(NA,0,128,255),2,2), temp))), c(0L,0L,128L,255L))
-expect_equal(c(readPng(writePng(matrix(c(NaN,0,-Inf,Inf,128,255),2,3), temp))[,,1]), c(0L,0L,0L,255L,128L,255L))
+# Missing values are transparent, so an alpha channel is added
+expect_equal(c(readPng(writePng(matrix(c(NA,0,128,255),2,2), temp))), c(0L,0L,128L,255L, 0L,255L,255L,255L))
+image <- readPng(writePng(matrix(c(NaN,0,-Inf,Inf,128,255),2,3), temp))
+expect_equal(c(image[,,c(1,dim(image)[3])]), c(0L,0L,0L,255L,128L,255L, 0L,rep(255L,5)))
 expect_error(writePng(matrix(1:4,2,2), temp, range=c(0,NA)), "finite")
 
 # Background colours are zero-padded, black is kept, and invalid values are rejected
@@ -178,3 +180,33 @@ native <- readPng(file.path(path, "basn2c08.png"), native=TRUE)
 expect_identical(attr(inspectPng(writePng(native)),"channels"), 3L)
 expect_error(writePng(native, temp, bitdepth=16), "Native")
 expect_error(writePng(structure(as.numeric(native), dim=dim(native), class="nativeRaster"), temp), "integer")
+
+# Pixels with a missing value in any channel are written as fully transparent, using a colour key where possible
+grey <- matrix(c(NA, seq(1, 255, length.out=399)), 20, 20)
+metadata <- inspectPng(writePng(grey, temp, range=c(0,255)))
+expect_identical(attr(metadata,"colourkey"), "#000000")
+expect_identical(attr(metadata,"channels"), 2L)
+expect_stdout(print(metadata), "grey + alpha (as colour key)", fixed=TRUE)
+expect_stdout(print(metadata), "uncompressed data size 400 B", fixed=TRUE)
+image <- readPng(temp)
+expect_identical(dim(image), c(20L,20L,2L))
+expect_identical(image[1:2,1,2], c(0L,255L))
+rgbImage <- array(seq(50, 250, length.out=1200), c(20,20,3))
+rgbImage[5,5,2] <- NA
+image <- readPng(writePng(rgbImage, temp, range=c(0,255)))
+expect_identical(dim(image), c(20L,20L,4L))
+expect_identical(image[5,5,], c(0L,0L,0L,0L))
+expect_identical(image[5,4,4], 255L)
+expect_identical(attr(readPng(temp, native=TRUE),"channels"), 4L)
+rgbaImage <- array(255, c(2,2,4))
+rgbaImage[1,2,4] <- NA
+image <- readPng(writePng(rgbaImage, temp, range=c(0,255)))
+expect_identical(c(image[1,2,]), c(0L,0L,0L,0L))
+expect_identical(c(image[2,2,]), rep(255L,4))
+
+# Colour keys are applied when reading 16-bit greyscale images, at either bit depth
+grey16 <- matrix(c(NA, seq(1, 65535, length.out=399)), 20, 20)
+expect_identical(attr(inspectPng(writePng(grey16, temp, range=c(0,65535), bitdepth=16)),"bitdepth"), 16L)
+image <- readPng(temp, bitdepth=16)
+expect_identical(c(image[1:2,1,]), c(0L,1L, 0L,65535L))
+expect_identical(c(readPng(temp)[1:2,1,2]), c(0L,255L))

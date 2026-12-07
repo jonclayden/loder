@@ -42,7 +42,9 @@ output of this function is standardised to an integer-mode array with either
 8-bit range, i.e. between 0 and 255, or 16-bit range, between 0 and 65535,
 depending on the \code{bitdepth} argument. The \code{range},
 \code{bitdepth} and (for images with an alpha channel) \code{alpharange}
-attributes are set to reflect this. Palette images are expanded to RGBA.
+attributes are set to reflect this. Palette images are expanded to RGBA, and
+greyscale or RGB images with a transparent colour key are given an alpha
+channel, so that transparency is always represented explicitly.
 
 Alternatively, if \code{native} is \code{TRUE}, the result is a
 \code{"nativeRaster"} object: an integer matrix with one element per pixel,
@@ -50,7 +52,7 @@ with 8-bit RGBA values packed into each integer. This is R's own internal
 representation for bitmap images, which can be drawn efficiently with
 \code{\link{rasterImage}} or \code{\link[grid]{grid.raster}}, and is also
 returned by \code{\link{dev.capture}}. The \code{channels} attribute
-gives the number of channels in the original image.
+gives the number of channels that the image would have as an array.
 
 In either case, attributes specifying the
 background colour, spatial resolution and/or aspect ratio are attached to

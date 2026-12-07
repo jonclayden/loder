@@ -55,33 +55,32 @@ static unsigned rescale_to_8bit (unsigned value, const unsigned bitdepth)
     return (value * (65535u / max_value)) >> 8;
 }
 
-// Convert a background colour, stored as in the bKGD chunk, to an 8-bit RGB hex string
+// Convert a colour, stored in the image's colour mode (as in the bKGD and tRNS chunks), to an 8-bit RGB hex string
 // Returns FALSE if the colour can't be converted (e.g. a palette index out of range)
-static Rboolean background_to_hex (char *buffer, const size_t length, const LodePNGInfo *info)
+static Rboolean colour_to_hex (char *buffer, const size_t length, const LodePNGColorMode *mode, const unsigned red, const unsigned green, const unsigned blue)
 {
-    const LodePNGColorMode *mode = &info->color;
     unsigned r, g, b;
     
     switch (mode->colortype)
     {
         case LCT_PALETTE:
-        if (mode->palette == NULL || info->background_r >= mode->palettesize)
+        if (mode->palette == NULL || red >= mode->palettesize)
             return FALSE;
-        r = mode->palette[4 * info->background_r];
-        g = mode->palette[4 * info->background_r + 1];
-        b = mode->palette[4 * info->background_r + 2];
+        r = mode->palette[4 * red];
+        g = mode->palette[4 * red + 1];
+        b = mode->palette[4 * red + 2];
         break;
         
         case LCT_GREY:
         case LCT_GREY_ALPHA:
-        r = g = b = rescale_to_8bit(info->background_r, mode->bitdepth);
+        r = g = b = rescale_to_8bit(red, mode->bitdepth);
         break;
         
         case LCT_RGB:
         case LCT_RGBA:
-        r = rescale_to_8bit(info->background_r, mode->bitdepth);
-        g = rescale_to_8bit(info->background_g, mode->bitdepth);
-        b = rescale_to_8bit(info->background_b, mode->bitdepth);
+        r = rescale_to_8bit(red, mode->bitdepth);
+        g = rescale_to_8bit(green, mode->bitdepth);
+        b = rescale_to_8bit(blue, mode->bitdepth);
         break;
         
         default:
@@ -283,11 +282,28 @@ static SEXP read_png_body (void *ptr)
     if (error)
         Rf_error("Failed to read %s: %s", source, lodepng_error_text(error));
     
+    // For greyscale and RGB images, a tRNS chunk defines a colour key: a single colour that is fully transparent. This
+    // isn't known after lodepng_inspect(), which only reads the header, but the chunk must come before the image data,
+    // so we check for it directly. Such images are returned with an alpha channel
+    Rboolean has_key = FALSE;
+    if (info->color.colortype == LCT_GREY || info->color.colortype == LCT_RGB)
+    {
+        const unsigned char *end = png + png_size;
+        for (const unsigned char *chunk = lodepng_chunk_next_const(png, end); chunk < end && !lodepng_chunk_type_equals(chunk, "IDAT") && !lodepng_chunk_type_equals(chunk, "IEND"); chunk = lodepng_chunk_next_const(chunk, end))
+        {
+            if (lodepng_chunk_type_equals(chunk, "tRNS"))
+            {
+                has_key = TRUE;
+                break;
+            }
+        }
+    }
+    
     // Figure out the number of channels
     switch (info->color.colortype)
     {
         case LCT_GREY:
-        channels = 1;
+        channels = (has_key ? 2 : 1);
         break;
         
         case LCT_GREY_ALPHA:
@@ -295,7 +311,7 @@ static SEXP read_png_body (void *ptr)
         break;
         
         case LCT_RGB:
-        channels = 3;
+        channels = (has_key ? 4 : 3);
         break;
         
         case LCT_PALETTE:
@@ -349,7 +365,35 @@ static SEXP read_png_body (void *ptr)
         const unsigned decode_bitdepth = (info->color.bitdepth == 16 ? bitdepth : 8);
         const int scale = (bitdepth == decode_bitdepth ? 1 : 257);
         const unsigned max_value = (1u << bitdepth) - 1;
-        state->info_raw.colortype = (info->color.colortype == LCT_PALETTE ? LCT_RGBA : info->color.colortype);
+        
+        // Palette images are expanded to RGBA, and images with a colour key gain an alpha channel. LodePNG also can't
+        // convert to 16-bit grey + alpha, so in that case we decode to RGBA and use only the red and alpha channels
+        unsigned src_channels = channels;
+        unsigned src_index[4] = { 0, 1, 2, 3 };
+        switch (info->color.colortype)
+        {
+            case LCT_PALETTE:
+            state->info_raw.colortype = LCT_RGBA;
+            break;
+            
+            case LCT_GREY:
+            if (has_key && decode_bitdepth == 16)
+            {
+                state->info_raw.colortype = LCT_RGBA;
+                src_channels = 4;
+                src_index[1] = 3;
+            }
+            else
+                state->info_raw.colortype = (has_key ? LCT_GREY_ALPHA : LCT_GREY);
+            break;
+            
+            case LCT_RGB:
+            state->info_raw.colortype = (has_key ? LCT_RGBA : LCT_RGB);
+            break;
+            
+            default:
+            state->info_raw.colortype = info->color.colortype;
+        }
         state->info_raw.bitdepth = decode_bitdepth;
         error = lodepng_decode(&args->resources.data, &width, &height, state, png, png_size);
         if (error)
@@ -367,13 +411,13 @@ static SEXP read_png_body (void *ptr)
         PROTECT(image = Rf_allocVector(INTSXP,length));
         int *image_ptr = INTEGER(image);
         const size_t sample_bytes = decode_bitdepth / 8;
-        const size_t pixel_stride = (size_t) channels * sample_bytes;
+        const size_t pixel_stride = (size_t) src_channels * sample_bytes;
         const size_t row_stride = (size_t) width * pixel_stride;
         for (unsigned k=0; k<channels; k++)
         {
             for (unsigned j=0; j<width; j++)
             {
-                const unsigned char *data_ptr = data + (size_t) j * pixel_stride + k * sample_bytes;
+                const unsigned char *data_ptr = data + (size_t) j * pixel_stride + src_index[k] * sample_bytes;
                 if (decode_bitdepth == 8)
                 {
                     for (unsigned i=0; i<height; i++, data_ptr += row_stride)
@@ -449,8 +493,15 @@ static SEXP read_png_body (void *ptr)
         UNPROTECT(7);
     }
     
+    // When inspecting, report any colour key as a hex code. (This is only known after reading the chunks)
+    if (args->mode == READ_METADATA && info->color.key_defined && colour_to_hex(background, sizeof(background), &info->color, info->color.key_r, info->color.key_g, info->color.key_b))
+    {
+        Rf_setAttrib(image, Rf_install("colourkey"), PROTECT(Rf_mkString(background)));
+        UNPROTECT(1);
+    }
+    
     // If a background colour is defined in the file, convert it to a hex code and store it
-    if (info->background_defined && background_to_hex(background, sizeof(background), info))
+    if (info->background_defined && colour_to_hex(background, sizeof(background), &info->color, info->background_r, info->background_g, info->background_b))
     {
         Rf_setAttrib(image, Rf_install("background"), PROTECT(Rf_mkString(background)));
         UNPROTECT(1);
@@ -587,14 +638,16 @@ static SEXP write_png_body (void *ptr)
         Rf_error("Image data length does not match its dimensions");
     
     unsigned error;
-    size_t png_size = (size_t) height * width * channels * sample_bytes;
-    unsigned char *data = (unsigned char *) R_alloc(png_size, 1);
+    size_t png_size;
+    unsigned char *data;
+    const size_t n_pixels = (size_t) width * height;
     
     if (is_native)
     {
+        png_size = n_pixels * 4;
+        data = (unsigned char *) R_alloc(png_size, 1);
         // Unpack each pixel into bytes, with red in the lowest byte of the integer; the order already matches
         const unsigned int *image_ptr = (const unsigned int *) INTEGER(image_);
-        const size_t n_pixels = (size_t) width * height;
         unsigned char *data_ptr = data;
         for (size_t l=0; l<n_pixels; l++)
         {
@@ -657,22 +710,58 @@ static SEXP write_png_body (void *ptr)
         const double range_width = max - min, alpha_range_width = alpha_max - alpha_min;
         const unsigned max_value = (1u << bitdepth) - 1;
         
+        // Pixels with a missing value in any channel are written as fully transparent (with all channels zero, so
+        // that LodePNG can represent them compactly). The mask is indexed in R's (column-major) pixel order
+        unsigned char *missing = NULL;
+        const R_xlen_t total_length = (R_xlen_t) n_pixels * channels;
+        for (R_xlen_t l=0; l<total_length; l++)
+        {
+            if (ISNAN(get_value(real_ptr, int_ptr, l)))
+            {
+                if (missing == NULL)
+                {
+                    missing = (unsigned char *) R_alloc(n_pixels, 1);
+                    memset(missing, 0, n_pixels);
+                }
+                missing[l % (R_xlen_t) n_pixels] = 1;
+            }
+        }
+        
+        // Add an alpha channel if needed for transparency
+        const Rboolean add_alpha = (missing != NULL && !has_alpha);
+        const unsigned out_channels = channels + (add_alpha ? 1 : 0);
+        png_size = n_pixels * out_channels * sample_bytes;
+        data = (unsigned char *) R_alloc(png_size, 1);
+        
         // Convert to final form, quantising as necessary. LodePNG expects row-major order with interleaved channels,
         // and big-endian 16-bit samples; we loop in R's order, so that the source data is read contiguously
-        const size_t pixel_stride = (size_t) channels * sample_bytes;
+        const size_t pixel_stride = (size_t) out_channels * sample_bytes;
         const size_t row_stride = (size_t) width * pixel_stride;
         R_xlen_t index = 0;
-        for (unsigned k=0; k<channels; k++)
+        for (unsigned k=0; k<out_channels; k++)
         {
+            const Rboolean is_added_alpha = (add_alpha && k == out_channels - 1);
             const Rboolean is_alpha = (has_alpha && k == channels - 1);
             const double channel_min = (is_alpha ? alpha_min : min);
             const double channel_width = (is_alpha ? alpha_range_width : range_width);
             for (unsigned j=0; j<width; j++)
             {
                 unsigned char *data_ptr = data + (size_t) j * pixel_stride + k * sample_bytes;
+                const size_t column_offset = (size_t) j * height;
                 for (unsigned i=0; i<height; i++, data_ptr += row_stride)
                 {
-                    const unsigned value = quantise(get_value(real_ptr, int_ptr, index++), channel_min, channel_width, max_value);
+                    unsigned value;
+                    if (missing != NULL && missing[column_offset + i])
+                    {
+                        value = 0;
+                        if (!is_added_alpha)
+                            index++;
+                    }
+                    else if (is_added_alpha)
+                        value = max_value;
+                    else
+                        value = quantise(get_value(real_ptr, int_ptr, index++), channel_min, channel_width, max_value);
+                    
                     if (bitdepth == 8)
                         *data_ptr = (unsigned char) value;
                     else
@@ -683,6 +772,7 @@ static SEXP write_png_body (void *ptr)
                 }
             }
         }
+        channels = out_channels;
     }
     
     // Set the final data representation

@@ -49,7 +49,7 @@ the image.
     intensity window, i.e. the black and white points. Values outside this
     range will be clipped. If this is missing, the range is 0 to 1 for
     logical images, and otherwise the range of the finite values in the
-    colour (i.e., non-alpha) channels. Missing values are written as 0.}
+    colour (i.e., non-alpha) channels.}
   \item{\code{bitdepth}}{The number of bits per sample that the data are
     quantised to: 8 (the default) or 16. Images read with
     \code{\link{readPng}} carry this attribute, so their precision is
@@ -73,6 +73,11 @@ the image.
     stored in compressed \code{zTXt} chunks, and any others in compressed,
     UTF-8 \code{iTXt} chunks.}
 }
+Pixels with a missing value (\code{NA} or \code{NaN}) in any channel are
+written as fully transparent. If the image has no alpha channel, one is
+added for this purpose, although LodePNG will usually store a single
+transparent colour key rather than a full alpha channel, if it can.
+
 Dimensions are always taken from the image, and cannot be modified here.
 The \code{range}, \code{alpharange} and \code{bitdepth} attributes are
 not used for native rasters, which are always 8-bit.

@@ -7,7 +7,12 @@
 #' result is a string like the input, but of class \code{"lodermeta"} and with
 #' several attributes set describing the file's contents. (For raw vectors the
 #' string is \code{NA}, and for connections it is the connection's
-#' description.) There is a \code{print} method for these objects. Only the
+#' description.) There is a \code{print} method for these objects.
+#' 
+#' The \code{channels} attribute gives the number of channels that
+#' \code{\link{readPng}} would return. Palette images therefore count as RGBA,
+#' and greyscale or RGB images with a transparent colour key (whose colour is
+#' given by the \code{colourkey} attribute) count as having an alpha channel. Only the
 #' file's metadata chunks are read, so this is much faster than
 #' \code{\link{readPng}} for large images, but it follows that problems with
 #' the pixel data will not be detected.
@@ -50,12 +55,16 @@ print.lodermeta <- function (x, ...)
     size <- function (n) switch(which(n>=c(2^30,2^20,2^10,0))[1], paste(round(n/(2^30),2),"GiB"), paste(round(n/(2^20),2),"MiB"), paste(round(n/(2^10),2),"kiB"), paste(n,"B"))
     
     palette <- attr(x, "palette")
+    hasKey <- !is.null(attr(x, "colourkey"))
     channelString <- switch(attr(x,"channels"), "grey", "grey + alpha", "RGB", "RGB + alpha")
     if (!is.null(palette))
         channelString <- paste0(channelString, " (palette of ", palette, " colours)")
+    else if (hasKey)
+        channelString <- paste0(channelString, " (as colour key)")
     
-    # Palette images store one index per pixel, and rows are padded to a whole number of bytes
-    fileChannels <- if (is.null(palette)) attr(x,"channels") else 1L
+    # Palette images store one index per pixel, colour-keyed images have no stored alpha channel, and rows are padded
+    # to a whole number of bytes
+    fileChannels <- if (!is.null(palette)) 1L else attr(x,"channels") - hasKey
     totalBytes <- attr(x,"height") * ceiling(attr(x,"width") * fileChannels * attr(x,"bitdepth") / 8)
     depthString <- paste0(attr(x,"bitdepth"), "-bit ", if (is.null(palette)) "samples" else "palette indices")
     
@@ -68,6 +77,8 @@ print.lodermeta <- function (x, ...)
                paste0("- ", attr(x,"height"), " x ", attr(x,"width"), " pixels, ", ifelse(attr(x,"interlaced"),"interlaced, ",""), channelString),
                paste0("- ", depthString, " (uncompressed data size ", size(totalBytes), "; file size is ", size(attr(x,"filesize")), ")"))
     
+    if (!is.null(attr(x, "colourkey")))
+        lines <- c(lines, paste("- Transparent colour key is", attr(x,"colourkey")))
     if (!is.null(attr(x, "background")))
         lines <- c(lines, paste("- Background colour is", attr(x,"background")))
     if (!is.null(attr(x, "pixdim")))
@@ -93,7 +104,9 @@ print.lodermeta <- function (x, ...)
 #' 8-bit range, i.e. between 0 and 255, or 16-bit range, between 0 and 65535,
 #' depending on the \code{bitdepth} argument. The \code{range},
 #' \code{bitdepth} and (for images with an alpha channel) \code{alpharange}
-#' attributes are set to reflect this. Palette images are expanded to RGBA.
+#' attributes are set to reflect this. Palette images are expanded to RGBA, and
+#' greyscale or RGB images with a transparent colour key are given an alpha
+#' channel, so that transparency is always represented explicitly.
 #' 
 #' Alternatively, if \code{native} is \code{TRUE}, the result is a
 #' \code{"nativeRaster"} object: an integer matrix with one element per pixel,
@@ -101,7 +114,7 @@ print.lodermeta <- function (x, ...)
 #' representation for bitmap images, which can be drawn efficiently with
 #' \code{\link{rasterImage}} or \code{\link[grid]{grid.raster}}, and is also
 #' returned by \code{\link{dev.capture}}. The \code{channels} attribute
-#' gives the number of channels in the original image.
+#' gives the number of channels that the image would have as an array.
 #' 
 #' In either case, attributes specifying the
 #' background colour, spatial resolution and/or aspect ratio are attached to
@@ -191,7 +204,7 @@ print.loder <- function (x, ...)
 #'     intensity window, i.e. the black and white points. Values outside this
 #'     range will be clipped. If this is missing, the range is 0 to 1 for
 #'     logical images, and otherwise the range of the finite values in the
-#'     colour (i.e., non-alpha) channels. Missing values are written as 0.}
+#'     colour (i.e., non-alpha) channels.}
 #'   \item{\code{bitdepth}}{The number of bits per sample that the data are
 #'     quantised to: 8 (the default) or 16. Images read with
 #'     \code{\link{readPng}} carry this attribute, so their precision is
@@ -215,6 +228,11 @@ print.loder <- function (x, ...)
 #'     stored in compressed \code{zTXt} chunks, and any others in compressed,
 #'     UTF-8 \code{iTXt} chunks.}
 #' }
+#' Pixels with a missing value (\code{NA} or \code{NaN}) in any channel are
+#' written as fully transparent. If the image has no alpha channel, one is
+#' added for this purpose, although LodePNG will usually store a single
+#' transparent colour key rather than a full alpha channel, if it can.
+#' 
 #' Dimensions are always taken from the image, and cannot be modified here.
 #' The \code{range}, \code{alpharange} and \code{bitdepth} attributes are
 #' not used for native rasters, which are always 8-bit.
