@@ -133,3 +133,15 @@ expect_true(length(attr(indices,"palette")) <= 16L)
 expect_identical(unclass(unindexPng(indices))[], unclass(readPng(file.path(path, "basn0g04.png")))[])
 expect_error(readPng(file.path(path, "basn2c08.png"), to="indexed"), "256")
 expect_error(readPng(file.path(path, "basn2c08.png"), to="other"), "arg")
+
+# Damaged files can sometimes be read with recover=TRUE: here an incorrect IDAT checksum, and a missing IEND chunk
+expect_error(readPng(file.path(path,"xcsn0g01.png")), "CRC")
+expect_identical(readPng(file.path(path,"xcsn0g01.png"), recover=TRUE)[], readPng(file.path(path,"basn0g01.png"))[])
+expect_error(readPng(file.path(path,"xhdn0g08.png")), "CRC")
+expect_inherits(inspectPng(file.path(path,"xhdn0g08.png"), recover=TRUE), "lodermeta")
+data <- writePng(matrix(1:400, 20, 20))
+truncated <- data[seq_len(length(data) - 12L)]
+expect_error(readPng(truncated))
+expect_identical(readPng(truncated, recover=TRUE)[], readPng(data)[])
+expect_identical(attr(inspectPng(truncated, recover=TRUE), "width"), 20L)
+expect_error(readPng(file.path(path,"xd0n2c08.png"), recover=TRUE), "bit depth")

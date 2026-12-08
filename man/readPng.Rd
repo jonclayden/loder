@@ -5,7 +5,12 @@
 \alias{print.loder}
 \title{Read a PNG file}
 \usage{
-readPng(file, to = c("array", "indexed", "native"), bitdepth = 8L)
+readPng(
+  file,
+  to = c("array", "indexed", "native"),
+  bitdepth = 8L,
+  recover = FALSE
+)
 
 \method{print}{loder}(x, ...)
 }
@@ -21,6 +26,11 @@ mode, and closed again afterwards.}
 \item{bitdepth}{The bit depth of the result: 8 or 16, or \code{NA} to use
 16 for 16-bit images and 8 otherwise. Images are scaled to the requested
 depth if necessary. Only used if \code{to} is \code{"array"}.}
+
+\item{recover}{Logical value. If \code{TRUE}, try to read a damaged file by
+ignoring incorrect checksums, unknown critical chunks and problems at the
+end of the file, such as truncation. The result may then be incomplete or
+wrong, and other kinds of damage will still cause an error.}
 
 \item{x}{An object of class \code{"loder"}.}
 
@@ -78,6 +88,18 @@ background colour, spatial resolution and/or aspect ratio are attached to
 the result if this information is stored with the image. Note that the
 \code{dpi} and \code{pixdim} attributes give the resolution along the x
 (width) axis first, which is the second dimension of the array.
+
+If the file records the number of significant bits in the original data
+(for example, 12-bit sensor data stored in 16-bit samples), the \code{sigbits}
+attribute gives this as an integer vector with one value per channel of the
+result, or one per palette component (red, green and blue) for indexed
+images. Values are limited to the bit depth of the result. The data are
+still scaled to the full range of that bit depth, so for example 12-bit
+values stored at 16 bits can be recovered by dividing by 16 and rounding
+down. If the file records the time it was last modified, the \code{time}
+attribute gives this as a \code{\link{POSIXct}} value in UTC. (Unlike other
+metadata, this isn't written back by \code{\link{writePng}} unless it is
+passed explicitly.)
 }
 \examples{
 path <- system.file("extdata", "pngsuite", package="loder")

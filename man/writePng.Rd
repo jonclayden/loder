@@ -4,7 +4,15 @@
 \alias{writePng}
 \title{Write a PNG file}
 \usage{
-writePng(image, file = NULL, ..., compression = 4L, interlace = FALSE)
+writePng(
+  image,
+  file = NULL,
+  ...,
+  compression = 4L,
+  interlace = FALSE,
+  filter = c("minsum", "entropy", "brute", "none"),
+  compressText = TRUE
+)
 }
 \arguments{
 \item{image}{An array containing the pixel data.}
@@ -20,7 +28,28 @@ attributes of \code{image}. See Details.}
 \item{compression}{Compression level, an integer value between 0 (no
 compression, fastest) and 6 (maximum compression, slowest).}
 
-\item{interlace}{Logical value: should the image be interlaced?}
+\item{interlace}{Logical value: should the image be interlaced?
+Interlaced images store the pixels in several passes, so that a
+low-resolution version can be shown while the file is still loading,
+which can be useful on the web. The cost is a larger file, often
+substantially so (by half or more in some cases), so it's rarely
+worthwhile otherwise.}
+
+\item{filter}{The strategy used to choose a filter for each row of the
+image, which transforms the data to make it more compressible:
+\code{"minsum"} (the default, and the heuristic recommended by the PNG
+specification), \code{"entropy"}, \code{"brute"} or \code{"none"}. The
+\code{"brute"} strategy compresses each row with every filter and keeps
+the smallest, which is several times slower; since rows are compressed
+together in the file, this doesn't guarantee a smaller file. Which
+strategy works best depends on the image, so it may be worth trying
+more than one if file size matters. Palette images and those with fewer
+than 8 bits per sample are never filtered, as the PNG specification
+recommends.}
+
+\item{compressText}{Logical value: should text chunks be compressed?
+Uncompressed text is more widely readable, and may be smaller for short
+strings.}
 }
 \value{
 The \code{file} argument, invisibly, or a raw vector containing the
@@ -75,8 +104,26 @@ the image.
     store in the file. Names are used as keywords, with \code{"Comment"}
     used for unnamed elements; per the PNG specification, keywords must be
     representable in Latin-1 and be at most 79 bytes long. ASCII strings are
-    stored in compressed \code{zTXt} chunks, and any others in compressed,
-    UTF-8 \code{iTXt} chunks.}
+    stored in \code{zTXt} chunks (or \code{tEXt} if
+    \code{compressText} is \code{FALSE}), and any others in UTF-8
+    \code{iTXt} chunks, which are compressed unless
+    \code{compressText} is \code{FALSE}.}
+  \item{\code{sigbits}}{The number of significant bits in the original data,
+    as a single number or one per channel (one per palette component, i.e.
+    three, for indexed images), between 1 and the bit depth. This doesn't
+    change the data, which should still span the full \code{range}. Note
+    that LodePNG can't always choose the most compact format for the file
+    when this is given.}
+  \item{\code{time}}{The time the image was last modified, as a
+    \code{\link{POSIXct}}, \code{\link{POSIXlt}} or \code{\link{Date}}
+    value. This is stored in UTC, to the nearest second (rounding down).
+    Unlike the other attributes, it is only stored if given as an argument,
+    e.g. \code{time=Sys.time()} to record the current time, and any
+    \code{time} attribute of the image is ignored. The PNG specification
+    says that this time should be updated whenever the image changes, and
+    the image may have been modified since it was read. A creation time can
+    be stored as text instead, with the standard keyword
+    \code{"Creation Time"}.}
 }
 Pixels with a missing value (\code{NA} or \code{NaN}) in any channel are
 written as fully transparent. If the image has no alpha channel, one is

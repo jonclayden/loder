@@ -5,7 +5,7 @@
 \alias{print.lodermeta}
 \title{Read metadata from a PNG file}
 \usage{
-inspectPng(file)
+inspectPng(file, recover = FALSE)
 
 \method{print}{lodermeta}(x, ...)
 }
@@ -13,6 +13,11 @@ inspectPng(file)
 \item{file}{A character string giving the file name to read from, a raw
 vector containing PNG data, or a \code{\link{connection}} to read PNG
 data from.}
+
+\item{recover}{Logical value. If \code{TRUE}, problems that may indicate a
+damaged file but don't prevent the data being read, such as incorrect
+checksums, unknown critical chunks or a truncated end of file, are
+ignored. See \code{\link{readPng}}.}
 
 \item{x}{An object of class \code{"lodermeta"}.}
 
@@ -41,6 +46,10 @@ by the \code{colkey} attribute) count as having an alpha channel. Only
 the file's metadata chunks are read, so this is much faster than
 \code{\link{readPng}} for large images, but it follows that problems with
 the pixel data will not be detected.
+
+The \code{sigbits} and \code{time} attributes are described under
+\code{\link{readPng}}; for this function, significant bit counts are
+relative to the file's own bit depth.
 }
 \examples{
 path <- system.file("extdata", "pngsuite", package="loder")

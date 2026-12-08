@@ -114,6 +114,56 @@ static inline double get_value (const double *real_ptr, const int *int_ptr, cons
 
 // Quantise a value to the range 0 to max_value, given the window minimum and width. Missing values map to zero, and
 // a zero-width window becomes a threshold at the minimum
+// Number of days from 1970-01-01 to the specified date in the proleptic Gregorian calendar (after Howard Hinnant)
+static double days_from_civil (int year, const unsigned month, const unsigned day)
+{
+    year -= (month <= 2);
+    const int era = (year >= 0 ? year : year - 399) / 400;
+    const unsigned year_of_era = (unsigned) (year - era * 400);
+    const unsigned day_of_year = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1;
+    const unsigned day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    return (double) era * 146097.0 + (double) day_of_era - 719468.0;
+}
+
+// Create an R vector of significant bits from an sBIT chunk, with one value per output channel, clamped to the output
+// bit depth. The chunk stores values for the channels of the file's colour type, which may differ from the output.
+// Channels with no stored value (alpha derived from a colour key or palette) take the bit depth of their source
+static SEXP sbit_vector (const LodePNGInfo *info, const unsigned out_channels, const unsigned out_bitdepth, const Rboolean indices)
+{
+    const LodePNGColorType colortype = info->color.colortype;
+    const unsigned file_bitdepth = (colortype == LCT_PALETTE ? 8 : info->color.bitdepth);
+    const Rboolean file_alpha = (colortype == LCT_GREY_ALPHA || colortype == LCT_RGBA);
+    const unsigned colour_bits[3] = { info->sbit_r, info->sbit_g, info->sbit_b };
+    
+    // Indices: just the three palette components
+    if (indices)
+    {
+        SEXP result = PROTECT(Rf_allocVector(INTSXP, 3));
+        for (int i=0; i<3; i++)
+            INTEGER(result)[i] = (int) colour_bits[i];
+        UNPROTECT(1);
+        return result;
+    }
+    
+    const Rboolean out_alpha = (out_channels == 2 || out_channels == 4);
+    const unsigned out_colours = out_channels - (out_alpha ? 1 : 0);
+    const Rboolean file_grey = (colortype == LCT_GREY || colortype == LCT_GREY_ALPHA);
+    SEXP result = PROTECT(Rf_allocVector(INTSXP, (R_xlen_t) out_channels));
+    int *ptr = INTEGER(result);
+    for (unsigned i=0; i<out_colours; i++)
+    {
+        const unsigned bits = (file_grey ? colour_bits[0] : colour_bits[out_colours == 1 ? 0 : i]);
+        ptr[i] = (int) (bits < out_bitdepth ? bits : out_bitdepth);
+    }
+    if (out_alpha)
+    {
+        const unsigned bits = (file_alpha ? info->sbit_a : file_bitdepth);
+        ptr[out_colours] = (int) (bits < out_bitdepth ? bits : out_bitdepth);
+    }
+    UNPROTECT(1);
+    return result;
+}
+
 static unsigned quantise (const double value, const double min, const double range_width, const unsigned max_value)
 {
     if (ISNAN(value))
@@ -244,6 +294,7 @@ typedef struct {
     int mode;
     int bitdepth;
     Rboolean indexed;
+    Rboolean recover;
 } read_args;
 
 // Modes for read_png(): metadata only, an integer array, or a native raster
@@ -278,6 +329,15 @@ static SEXP read_png_body (void *ptr)
     }
     const char *source = describe_source(filename);
     
+    // When recovering data, ignore checksum errors, unknown critical chunks and problems at the end of the file
+    if (args->recover)
+    {
+        state->decoder.ignore_crc = 1;
+        state->decoder.ignore_critical = 1;
+        state->decoder.ignore_end = 1;
+        state->decoder.zlibsettings.ignore_adler32 = 1;
+    }
+    
     // Read basic metadata from the image blob
     error = lodepng_inspect(&width, &height, state, png, png_size);
     if (error)
@@ -294,7 +354,7 @@ static SEXP read_png_body (void *ptr)
         if (args->mode != READ_METADATA && lodepng_chunk_type_equals(chunk, "IDAT"))
             break;
         error = lodepng_inspect_chunk(state, (size_t) (chunk - png), png, png_size);
-        if (error)
+        if (error && !args->recover)
             Rf_error("Failed to read %s: %s", source, lodepng_error_text(error));
     }
     
@@ -345,6 +405,15 @@ static SEXP read_png_body (void *ptr)
         default:
         Rf_error("Failed to read %s: unexpected colour type", source);
     }
+    
+    // The bit depth of the result, which significant bit counts are relative to
+    unsigned out_bitdepth;
+    if (args->mode == READ_NATIVE || as_indices)
+        out_bitdepth = 8;
+    else if (args->mode == READ_ARRAY)
+        out_bitdepth = (args->bitdepth == 16 || (args->bitdepth == 0 && info->color.bitdepth == 16)) ? 16 : 8;
+    else
+        out_bitdepth = (info->color.colortype == LCT_PALETTE ? 8 : info->color.bitdepth);
     
     SEXP image, dim, class, asp, dpi, pixdim, text_keys, text_vals;
     char background[8] = "";
@@ -587,6 +656,27 @@ static SEXP read_png_body (void *ptr)
         UNPROTECT(1);
     }
 
+    // Significant bits, one value per channel of the result
+    if (info->sbit_defined)
+    {
+        Rf_setAttrib(image, Rf_install("sigbits"), PROTECT(sbit_vector(info, args->mode == READ_NATIVE ? 4 : channels, out_bitdepth, as_indices)));
+        UNPROTECT(1);
+    }
+    
+    // Last modification time, as a POSIXct value in UTC. Invalid times are ignored
+    const LodePNGTime *time = &info->time;
+    if (info->time_defined && time->month >= 1 && time->month <= 12 && time->day >= 1 && time->day <= 31 && time->hour <= 23 && time->minute <= 59 && time->second <= 60)
+    {
+        SEXP time_ = PROTECT(Rf_ScalarReal(days_from_civil((int) time->year, time->month, time->day) * 86400.0 + time->hour * 3600.0 + time->minute * 60.0 + (double) time->second));
+        SEXP time_class = PROTECT(Rf_allocVector(STRSXP, 2));
+        SET_STRING_ELT(time_class, 0, Rf_mkChar("POSIXct"));
+        SET_STRING_ELT(time_class, 1, Rf_mkChar("POSIXt"));
+        Rf_setAttrib(time_, R_ClassSymbol, time_class);
+        Rf_setAttrib(time_, Rf_install("tzone"), PROTECT(Rf_mkString("UTC")));
+        Rf_setAttrib(image, Rf_install("time"), time_);
+        UNPROTECT(3);
+    }
+    
     // Set the aspect ratio or DPI/pixel size if available (zero values are invalid, and ignored)
     if (info->phys_defined && info->phys_x > 0 && info->phys_y > 0)
     {
@@ -641,7 +731,7 @@ static SEXP read_png_body (void *ptr)
     return image;
 }
 
-SEXP read_png (SEXP file_, SEXP mode_, SEXP bitdepth_, SEXP indexed_)
+SEXP read_png (SEXP file_, SEXP mode_, SEXP bitdepth_, SEXP indexed_, SEXP recover_)
 {
     // All the work is done by read_png_body(), with C heap memory freed afterwards whether or not an error occurs
     read_args args;
@@ -649,6 +739,7 @@ SEXP read_png (SEXP file_, SEXP mode_, SEXP bitdepth_, SEXP indexed_)
     args.mode = Rf_asInteger(mode_);
     args.bitdepth = Rf_asInteger(bitdepth_);
     args.indexed = (Rf_asLogical(indexed_) == TRUE);
+    args.recover = (Rf_asLogical(recover_) == TRUE);
     if (args.mode < READ_METADATA || args.mode > READ_NATIVE)
         Rf_error("Invalid read mode");
     if (args.bitdepth != 0 && args.bitdepth != 8 && args.bitdepth != 16)
@@ -664,6 +755,8 @@ typedef struct {
     SEXP file;
     int compression_level;
     Rboolean interlace;
+    int filter;
+    Rboolean compress_text;
 } write_args;
 
 static SEXP write_png_body (void *ptr)
@@ -696,6 +789,7 @@ static SEXP write_png_body (void *ptr)
     height = (unsigned) dim_ptr[0];
     width = (unsigned) dim_ptr[1];
     channels = (is_native ? 4u : (n_dims == 3 ? (unsigned) dim_ptr[2] : 1u));
+    const unsigned input_channels = channels;
     
     // Check for a bit depth, which may be 8 (the default) or 16
     unsigned bitdepth = 8;
@@ -971,6 +1065,81 @@ static SEXP write_png_body (void *ptr)
         }
     }
     
+    // Check for significant bits: one value, or one per channel (or per palette component for indexed images). A
+    // single value applies to every channel
+    SEXP sbit_ = get_metadata(metadata, "sigbits");
+    if (!Rf_isNull(sbit_))
+    {
+        const unsigned max_bits = (is_indexed ? 8 : bitdepth);
+        const R_xlen_t n_expected = (is_indexed ? 3 : (R_xlen_t) input_channels);
+        const R_xlen_t n_sbit = Rf_xlength(sbit_);
+        if (!(TYPEOF(sbit_) == INTSXP || TYPEOF(sbit_) == REALSXP) || Rf_isFactor(sbit_) || (n_sbit != 1 && n_sbit != n_expected))
+            Rf_error("Significant bits must be given as a single number, or one per channel (three for indexed images)");
+        unsigned values[4];
+        for (R_xlen_t i=0; i<n_expected; i++)
+        {
+            const double value = (TYPEOF(sbit_) == INTSXP ? (INTEGER(sbit_)[n_sbit == 1 ? 0 : i] == NA_INTEGER ? NA_REAL : (double) INTEGER(sbit_)[n_sbit == 1 ? 0 : i]) : REAL(sbit_)[n_sbit == 1 ? 0 : i]);
+            if (!R_FINITE(value) || value != floor(value) || value < 1.0 || value > (double) max_bits)
+                Rf_error("Significant bits must be whole numbers between 1 and %u", max_bits);
+            values[i] = (unsigned) value;
+        }
+        
+        state->info_png.sbit_defined = 1;
+        if (is_indexed)
+        {
+            state->info_png.sbit_r = values[0];
+            state->info_png.sbit_g = values[1];
+            state->info_png.sbit_b = values[2];
+        }
+        else
+        {
+            // An alpha channel added for missing values uses the full bit depth
+            if (channels > input_channels)
+                values[input_channels] = bitdepth;
+            const Rboolean grey = (channels <= 2);
+            state->info_png.sbit_r = values[0];
+            state->info_png.sbit_g = (grey ? values[0] : values[1]);
+            state->info_png.sbit_b = (grey ? values[0] : values[2]);
+            state->info_png.sbit_a = (channels == 2 ? values[1] : (channels == 4 ? values[3] : 0));
+            
+            // The sBIT chunk depends on the file's colour type, and LodePNG only changes the colour type in limited
+            // cases when it's present, so the image's own type must be set. A greyscale image with a non-grey
+            // background must be stored as RGB
+            const Rboolean grey_background = (state->info_png.background_r == state->info_png.background_g && state->info_png.background_r == state->info_png.background_b);
+            if (grey && state->info_png.background_defined && !grey_background)
+                state->info_png.color.colortype = (channels == 2 ? LCT_RGBA : LCT_RGB);
+            else
+                state->info_png.color.colortype = state->info_raw.colortype;
+            state->info_png.color.bitdepth = bitdepth;
+            
+            // The background colour is expressed in the file's colour mode, so it must be rescaled for 16-bit images
+            if (bitdepth == 16)
+            {
+                state->info_png.background_r *= 257;
+                state->info_png.background_g *= 257;
+                state->info_png.background_b *= 257;
+            }
+        }
+    }
+    
+    // Check for a modification time, which writePng() standardises to a vector of UTC date and time components
+    SEXP time_ = get_metadata(metadata, "time");
+    if (!Rf_isNull(time_))
+    {
+        if (TYPEOF(time_) != INTSXP || Rf_xlength(time_) != 6)
+            Rf_error("Modification time must be an integer vector of six date and time components");
+        const int *time_ptr = INTEGER(time_);
+        if (time_ptr[0] < 0 || time_ptr[0] > 65535 || time_ptr[1] < 1 || time_ptr[1] > 12 || time_ptr[2] < 1 || time_ptr[2] > 31 || time_ptr[3] < 0 || time_ptr[3] > 23 || time_ptr[4] < 0 || time_ptr[4] > 59 || time_ptr[5] < 0 || time_ptr[5] > 60)
+            Rf_error("Modification time is invalid or out of range");
+        state->info_png.time_defined = 1;
+        state->info_png.time.year = (unsigned) time_ptr[0];
+        state->info_png.time.month = (unsigned) time_ptr[1];
+        state->info_png.time.day = (unsigned) time_ptr[2];
+        state->info_png.time.hour = (unsigned) time_ptr[3];
+        state->info_png.time.minute = (unsigned) time_ptr[4];
+        state->info_png.time.second = (unsigned) time_ptr[5];
+    }
+    
     // Check for a DPI or aspect ratio attribute (in that order of preference)
     double phys_values[2];
     if (get_positive_attrib(metadata, "dpi", phys_values, 2))
@@ -1022,6 +1191,18 @@ static SEXP write_png_body (void *ptr)
     
     set_compression_level(&state->encoder.zlibsettings, args->compression_level);
     
+    // Filter strategy. LodePNG never filters palette images or those with less than 8 bits per sample, as the PNG
+    // specification recommends; in testing, overriding this made files larger
+    switch (args->filter)
+    {
+        case 0: state->encoder.filter_strategy = LFS_MINSUM;        break;
+        case 1: state->encoder.filter_strategy = LFS_ENTROPY;       break;
+        case 2: state->encoder.filter_strategy = LFS_BRUTE_FORCE;   break;
+        case 3: state->encoder.filter_strategy = LFS_ZERO;          break;
+        default: Rf_error("Invalid filter strategy");
+    }
+    state->encoder.text_compression = (args->compress_text ? 1 : 0);
+    
     // Encode the data in memory
     error = lodepng_encode(&args->resources.png, &png_size, data, width, height, state);
     if (error)
@@ -1043,7 +1224,7 @@ static SEXP write_png_body (void *ptr)
     return R_NilValue;
 }
 
-SEXP write_png (SEXP image_, SEXP metadata_, SEXP file_, SEXP compression_level_, SEXP interlace_)
+SEXP write_png (SEXP image_, SEXP metadata_, SEXP file_, SEXP compression_level_, SEXP interlace_, SEXP filter_, SEXP compress_text_)
 {
     // All the work is done by write_png_body(), with C heap memory freed afterwards whether or not an error occurs
     write_args args;
@@ -1052,6 +1233,8 @@ SEXP write_png (SEXP image_, SEXP metadata_, SEXP file_, SEXP compression_level_
     args.file = file_;
     args.compression_level = Rf_asInteger(compression_level_);
     args.interlace = (Rf_asLogical(interlace_) == TRUE);
+    args.filter = Rf_asInteger(filter_);
+    args.compress_text = (Rf_asLogical(compress_text_) == TRUE);
     init_resources(&args.resources);
     return R_ExecWithCleanup(write_png_body, &args, cleanup_resources, &args.resources);
 }
@@ -1105,8 +1288,8 @@ SEXP base64_encode (SEXP data_, SEXP prefix_)
 }
 
 static R_CallMethodDef callMethods[] = {
-    { "read_png",       (DL_FUNC) &read_png,        4 },
-    { "write_png",      (DL_FUNC) &write_png,       5 },
+    { "read_png",       (DL_FUNC) &read_png,        5 },
+    { "write_png",      (DL_FUNC) &write_png,       7 },
     { "base64_encode",  (DL_FUNC) &base64_encode,   2 },
     { NULL, NULL, 0 }
 };

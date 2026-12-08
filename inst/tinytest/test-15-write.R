@@ -249,3 +249,16 @@ expect_error(writePng(structure(indices, palette=palette)), "Only indexed images
 expect_error(writePng(structure(indices*2, palette=palette, class=c("indexed","loder"))), "between 1 and the palette size")
 expect_error(writePng(structure(indices, class=c("indexed","loder"))), "must have a palette")
 expect_error(writePng(structure(array(1,c(2,2,2)), palette=palette, class=c("indexed","loder"))), "single channel")
+
+# All filter strategies give valid files with the same contents
+for (filter in c("minsum","entropy","brute","none"))
+    expect_identical(readPng(writePng(images[[1]], filter=filter))[], images[[1]][])
+expect_true(length(writePng(images[[1]], filter="none")) > length(writePng(images[[1]])))
+expect_error(writePng(images[[1]], filter="best"))
+
+# Text can be stored uncompressed, in tEXt chunks for ASCII and uncompressed iTXt chunks otherwise
+writePng(images[[1]], temp, text=c(Title="Título", Author="Someone"), compressText=FALSE)
+expect_true(hasChunk(temp, "tEXt", "Author"))
+expect_true(hasChunk(temp, "iTXt", "Title"))
+expect_false(hasChunk(temp, "zTXt", "Author"))
+expect_identical(attr(readPng(temp),"text")[c("Title","Author")], c(Title="Título", Author="Someone"))

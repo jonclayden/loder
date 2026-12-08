@@ -18,9 +18,17 @@
 #' \code{\link{readPng}} for large images, but it follows that problems with
 #' the pixel data will not be detected.
 #' 
+#' The \code{sigbits} and \code{time} attributes are described under
+#' \code{\link{readPng}}; for this function, significant bit counts are
+#' relative to the file's own bit depth.
+#' 
 #' @param file A character string giving the file name to read from, a raw
 #'   vector containing PNG data, or a \code{\link{connection}} to read PNG
 #'   data from.
+#' @param recover Logical value. If \code{TRUE}, problems that may indicate a
+#'   damaged file but don't prevent the data being read, such as incorrect
+#'   checksums, unknown critical chunks or a truncated end of file, are
+#'   ignored. See \code{\link{readPng}}.
 #' @param x An object of class \code{"lodermeta"}.
 #' @param ... Additional arguments (which are ignored).
 #' @return \code{inspectPng} returns a character vector of class
@@ -36,17 +44,18 @@
 #' @seealso \code{readPng} to read the pixel values.
 #' 
 #' @export
-inspectPng <- function (file)
+inspectPng <- function (file, recover = FALSE)
 {
+    recover <- isTRUE(as.logical(recover))
     if (inherits(file, "connection"))
     {
         # Get the description first, because closing a connection destroys it
         description <- summary(file)$description
-        result <- .Call(C_read_png, .readConnection(file), 0L, 8L, FALSE)
+        result <- .Call(C_read_png, .readConnection(file), 0L, 8L, FALSE, recover)
         result[] <- description
         return (result)
     }
-    .Call(C_read_png, .checkFile(file), 0L, 8L, FALSE)
+    .Call(C_read_png, .checkFile(file), 0L, 8L, FALSE, recover)
 }
 
 #' @rdname inspectPng
@@ -86,6 +95,10 @@ print.lodermeta <- function (x, ...)
         lines <- c(lines, paste0("- Pixel dimensions are ", signif(attr(x,"pixdim")[2],3), " x ", signif(attr(x,"pixdim")[1],3), " mm (", round(attr(x,"dpi")[2],2), " x ", round(attr(x,"dpi")[1],2), " dpi)"))
     else if (!is.null(attr(x, "asp")))
         lines <- c(lines, paste("- Aspect ratio is", signif(attr(x,"asp"),3), ": 1"))
+    if (!is.null(attr(x, "sigbits")))
+        lines <- c(lines, paste("- Significant bits per channel:", paste(attr(x,"sigbits"), collapse=", ")))
+    if (!is.null(attr(x, "time")))
+        lines <- c(lines, paste("- Last modified", format(attr(x,"time"), "%Y-%m-%d %H:%M:%S %Z")))
     if (textLength > 0)
         lines <- c(lines, textString)
     
@@ -141,6 +154,18 @@ print.lodermeta <- function (x, ...)
 #' \code{dpi} and \code{pixdim} attributes give the resolution along the x
 #' (width) axis first, which is the second dimension of the array.
 #' 
+#' If the file records the number of significant bits in the original data
+#' (for example, 12-bit sensor data stored in 16-bit samples), the \code{sigbits}
+#' attribute gives this as an integer vector with one value per channel of the
+#' result, or one per palette component (red, green and blue) for indexed
+#' images. Values are limited to the bit depth of the result. The data are
+#' still scaled to the full range of that bit depth, so for example 12-bit
+#' values stored at 16 bits can be recovered by dividing by 16 and rounding
+#' down. If the file records the time it was last modified, the \code{time}
+#' attribute gives this as a \code{\link{POSIXct}} value in UTC. (Unlike other
+#' metadata, this isn't written back by \code{\link{writePng}} unless it is
+#' passed explicitly.)
+#' 
 #' @param file A character string giving the file name to read from, a raw
 #'   vector containing PNG data, or a \code{\link{connection}} to read PNG
 #'   data from. Connections that are not already open are opened in binary
@@ -150,6 +175,10 @@ print.lodermeta <- function (x, ...)
 #' @param bitdepth The bit depth of the result: 8 or 16, or \code{NA} to use
 #'   16 for 16-bit images and 8 otherwise. Images are scaled to the requested
 #'   depth if necessary. Only used if \code{to} is \code{"array"}.
+#' @param recover Logical value. If \code{TRUE}, try to read a damaged file by
+#'   ignoring incorrect checksums, unknown critical chunks and problems at the
+#'   end of the file, such as truncation. The result may then be incomplete or
+#'   wrong, and other kinds of damage will still cause an error.
 #' @param x An object of class \code{"loder"}.
 #' @param ... Additional arguments (which are ignored).
 #' @return \code{readPng} returns an integer-mode array of class
@@ -186,7 +215,7 @@ print.lodermeta <- function (x, ...)
 #'   library.
 #' 
 #' @export
-readPng <- function (file, to = c("array","indexed","native"), bitdepth = 8L)
+readPng <- function (file, to = c("array","indexed","native"), bitdepth = 8L, recover = FALSE)
 {
     to <- match.arg(to)
     if (!(is.numeric(bitdepth) || is.logical(bitdepth)) || length(bitdepth) != 1L || !(is.na(bitdepth) || bitdepth %in% c(8,16)))
@@ -197,7 +226,7 @@ readPng <- function (file, to = c("array","indexed","native"), bitdepth = 8L)
         file <- .readConnection(file)
     
     # Palette images are read directly as indices; anything else that should be indexed is converted afterwards
-    result <- .Call(C_read_png, .checkFile(file), if (to == "native") 2L else 1L, if (is.na(bitdepth)) 0L else as.integer(bitdepth), to == "indexed")
+    result <- .Call(C_read_png, .checkFile(file), if (to == "native") 2L else 1L, if (is.na(bitdepth)) 0L else as.integer(bitdepth), to == "indexed", isTRUE(as.logical(recover)))
     if (to == "indexed" && !isIndexed(result))
         result <- indexPng(result)
     return (result)
@@ -268,8 +297,26 @@ print.loder <- function (x, ...)
 #'     store in the file. Names are used as keywords, with \code{"Comment"}
 #'     used for unnamed elements; per the PNG specification, keywords must be
 #'     representable in Latin-1 and be at most 79 bytes long. ASCII strings are
-#'     stored in compressed \code{zTXt} chunks, and any others in compressed,
-#'     UTF-8 \code{iTXt} chunks.}
+#'     stored in \code{zTXt} chunks (or \code{tEXt} if
+#'     \code{compressText} is \code{FALSE}), and any others in UTF-8
+#'     \code{iTXt} chunks, which are compressed unless
+#'     \code{compressText} is \code{FALSE}.}
+#'   \item{\code{sigbits}}{The number of significant bits in the original data,
+#'     as a single number or one per channel (one per palette component, i.e.
+#'     three, for indexed images), between 1 and the bit depth. This doesn't
+#'     change the data, which should still span the full \code{range}. Note
+#'     that LodePNG can't always choose the most compact format for the file
+#'     when this is given.}
+#'   \item{\code{time}}{The time the image was last modified, as a
+#'     \code{\link{POSIXct}}, \code{\link{POSIXlt}} or \code{\link{Date}}
+#'     value. This is stored in UTC, to the nearest second (rounding down).
+#'     Unlike the other attributes, it is only stored if given as an argument,
+#'     e.g. \code{time=Sys.time()} to record the current time, and any
+#'     \code{time} attribute of the image is ignored. The PNG specification
+#'     says that this time should be updated whenever the image changes, and
+#'     the image may have been modified since it was read. A creation time can
+#'     be stored as text instead, with the standard keyword
+#'     \code{"Creation Time"}.}
 #' }
 #' Pixels with a missing value (\code{NA} or \code{NaN}) in any channel are
 #' written as fully transparent. If the image has no alpha channel, one is
@@ -297,6 +344,25 @@ print.loder <- function (x, ...)
 #' @param compression Compression level, an integer value between 0 (no
 #'   compression, fastest) and 6 (maximum compression, slowest).
 #' @param interlace Logical value: should the image be interlaced?
+#'   Interlaced images store the pixels in several passes, so that a
+#'   low-resolution version can be shown while the file is still loading,
+#'   which can be useful on the web. The cost is a larger file, often
+#'   substantially so (by half or more in some cases), so it's rarely
+#'   worthwhile otherwise.
+#' @param filter The strategy used to choose a filter for each row of the
+#'   image, which transforms the data to make it more compressible:
+#'   \code{"minsum"} (the default, and the heuristic recommended by the PNG
+#'   specification), \code{"entropy"}, \code{"brute"} or \code{"none"}. The
+#'   \code{"brute"} strategy compresses each row with every filter and keeps
+#'   the smallest, which is several times slower; since rows are compressed
+#'   together in the file, this doesn't guarantee a smaller file. Which
+#'   strategy works best depends on the image, so it may be worth trying
+#'   more than one if file size matters. Palette images and those with fewer
+#'   than 8 bits per sample are never filtered, as the PNG specification
+#'   recommends.
+#' @param compressText Logical value: should text chunks be compressed?
+#'   Uncompressed text is more widely readable, and may be smaller for short
+#'   strings.
 #' @return The \code{file} argument, invisibly, or a raw vector containing the
 #'   PNG data, if \code{file} is \code{NULL}.
 #' 
@@ -313,7 +379,7 @@ print.loder <- function (x, ...)
 #' @seealso \code{\link{readPng}} for reading images.
 #' 
 #' @export
-writePng <- function (image, file = NULL, ..., compression = 4L, interlace = FALSE)
+writePng <- function (image, file = NULL, ..., compression = 4L, interlace = FALSE, filter = c("minsum","entropy","brute","none"), compressText = TRUE)
 {
     con <- NULL
     if (inherits(file, "connection"))
@@ -325,6 +391,7 @@ writePng <- function (image, file = NULL, ..., compression = 4L, interlace = FAL
         file <- .checkFile(file)
     if (!is.numeric(compression) || length(compression) != 1L || !isTRUE(compression %in% 0:6))
         stop("Compression level must be a single integer between 0 and 6")
+    filter <- match.arg(filter)
     
     # Combine the image's attributes with any overrides, without modifying (and therefore copying) the image itself
     # A NULL override removes the corresponding attribute
@@ -376,7 +443,20 @@ writePng <- function (image, file = NULL, ..., compression = 4L, interlace = FAL
         metadata[["text"]] <- structure(enc2utf8(values), names=latin1Keys)
     }
     
-    result <- .Call(C_write_png, image, metadata, file, as.integer(compression), isTRUE(as.logical(interlace)))
+    # Standardise the modification time to a vector of UTC date and time components. This is only taken from the
+    # arguments, since the image may have changed since any stored time
+    time <- overrides[["time"]]
+    metadata[["time"]] <- NULL
+    if (!is.null(time))
+    {
+        if (length(time) != 1L || !(inherits(time, "POSIXt") || inherits(time, "Date")) || is.na(time))
+            stop("Modification time must be a single, non-missing date-time or date")
+        time <- as.POSIXlt(time, tz="UTC")
+        metadata[["time"]] <- as.integer(c(time$year + 1900L, time$mon + 1L, time$mday, time$hour, time$min, floor(time$sec)))
+    }
+    
+    filterCode <- match(filter, c("minsum","entropy","brute","none")) - 1L
+    result <- .Call(C_write_png, image, metadata, file, as.integer(compression), isTRUE(as.logical(interlace)), filterCode, isTRUE(as.logical(compressText)))
     if (!is.null(con))
     {
         .writeConnection(con, result)

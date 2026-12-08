@@ -102,6 +102,8 @@ indexPng <- function (x, palette = NULL)
     # Keep metadata attributes that still make sense
     attribs <- attributes(x)
     attribs <- attribs[setdiff(names(attribs), c("dim","dimnames","class","range","alpharange","bitdepth","palette"))]
+    if (!is.null(attribs$sigbits))
+        attribs$sigbits <- .indexedSbit(attribs$sigbits, if (length(dims) > 2L) dims[3] else 1L)
     result <- matrix(values, dims[1], dims[2])
     attributes(result) <- c(list(dim=dims[1:2]), attribs, list(palette=palette, class=c("indexed","loder")))
     return (result)
@@ -130,6 +132,8 @@ unindexPng <- function (x)
 
     attribs <- attributes(x)
     attribs <- attribs[setdiff(names(attribs), c("dim","dimnames","class","palette"))]
+    if (!is.null(attribs$sigbits))
+        attribs$sigbits <- c(rep(attribs$sigbits, length.out=3L)[if (grey) 1L else 1:3], if (!opaque) 8L)
     attributes(result) <- c(list(dim=dim(result)), attribs, list(class=c("loder","array"), range=c(0L,255L)), if (!opaque) list(alpharange=c(0L,255L)), list(bitdepth=8L))
     return (result)
 }
@@ -160,4 +164,17 @@ isIndexed <- function (x)
         sprintf("#%02X%02X%02X", rgba[1,], rgba[2,], rgba[3,])
     else
         sprintf("#%02X%02X%02X%02X", rgba[1,], rgba[2,], rgba[3,], rgba[4,])
+}
+
+# Convert significant bit counts for an image array to the three palette components of an indexed image, which are
+# always 8-bit. A single value applies to all channels; alpha is not represented
+.indexedSbit <- function (sbit, channels)
+{
+    sbit <- pmin(as.integer(sbit), 8L)
+    if (length(sbit) == 1L)
+        rep(sbit, 3L)
+    else if (channels <= 2L)
+        rep(sbit[1], 3L)
+    else
+        sbit[1:3]
 }
