@@ -48,3 +48,8 @@ expect_error(indexPng(readPng(file.path(path, "basn6a08.png"), to="native")), "N
 
 # The print method identifies indexed images
 expect_stdout(print(indices), "indexed (palette of 3 colours)", fixed=TRUE)
+
+# isIndexed() also works on file metadata, indicating whether the file stores a palette image
+expect_true(isIndexed(inspectPng(file.path(path, "basn3p04.png"))))
+expect_false(isIndexed(inspectPng(file.path(path, "basn2c08.png"))))
+expect_true(isIndexed(inspectPng(writePng(indices))))

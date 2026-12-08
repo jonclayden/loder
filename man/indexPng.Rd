@@ -13,7 +13,9 @@ unindexPng(x)
 isIndexed(x)
 }
 \arguments{
-\item{x}{An image array, or an indexed image.}
+\item{x}{An image array, or an indexed image. For \code{isIndexed}, this
+may also be an object of class \code{"lodermeta"}, as returned by
+\code{\link{inspectPng}}.}
 
 \item{palette}{Optionally, a vector of up to 256 colours, in any form
 accepted by \code{\link{col2rgb}}. See Details.}
@@ -56,6 +58,13 @@ images read by \code{\link{readPng}}.
 
 In both cases, other attributes such as \code{background}, \code{dpi} and
 \code{text} are preserved.
+
+\code{isIndexed} also accepts the metadata returned by
+\code{\link{inspectPng}}, in which case it indicates whether the file
+stores a palette image, and hence whether \code{readPng(..., to="indexed")}
+will read its palette and indices directly rather than by calling
+\code{indexPng}. This allows the form of a file to be checked before
+reading it.
 }
 \examples{
 path <- system.file("extdata", "pngsuite", package="loder")

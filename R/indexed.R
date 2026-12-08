@@ -32,7 +32,16 @@
 #' In both cases, other attributes such as \code{background}, \code{dpi} and
 #' \code{text} are preserved.
 #'
-#' @param x An image array, or an indexed image.
+#' \code{isIndexed} also accepts the metadata returned by
+#' \code{\link{inspectPng}}, in which case it indicates whether the file
+#' stores a palette image, and hence whether \code{readPng(..., to="indexed")}
+#' will read its palette and indices directly rather than by calling
+#' \code{indexPng}. This allows the form of a file to be checked before
+#' reading it.
+#'
+#' @param x An image array, or an indexed image. For \code{isIndexed}, this
+#'   may also be an object of class \code{"lodermeta"}, as returned by
+#'   \code{\link{inspectPng}}.
 #' @param palette Optionally, a vector of up to 256 colours, in any form
 #'   accepted by \code{\link{col2rgb}}. See Details.
 #' @return \code{indexPng} returns an indexed image, \code{unindexPng} an
@@ -129,7 +138,11 @@ unindexPng <- function (x)
 #' @export
 isIndexed <- function (x)
 {
-    inherits(x, "indexed")
+    # For file metadata, the palette attribute (which gives the palette size) is only present for palette images
+    if (inherits(x, "lodermeta"))
+        return (!is.null(attr(x, "palette")))
+    else
+        return (inherits(x, "indexed"))
 }
 
 # Convert a palette to a 4-row integer matrix of RGBA values
