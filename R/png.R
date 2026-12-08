@@ -10,10 +10,11 @@
 #' description.) There is a \code{print} method for these objects.
 #' 
 #' The \code{channels} attribute gives the number of channels that
-#' \code{\link{readPng}} would return. Palette images therefore count as RGBA,
-#' and greyscale or RGB images with a transparent colour key (whose colour is
-#' given by the \code{colourkey} attribute) count as having an alpha channel. Only the
-#' file's metadata chunks are read, so this is much faster than
+#' \code{\link{readPng}} would return by default. For palette images this
+#' depends on the colours in the palette (see \code{\link{readPng}}), and
+#' greyscale or RGB images with a transparent colour key (whose colour is given
+#' by the \code{colourkey} attribute) count as having an alpha channel. Only
+#' the file's metadata chunks are read, so this is much faster than
 #' \code{\link{readPng}} for large images, but it follows that problems with
 #' the pixel data will not be detected.
 #' 
@@ -41,11 +42,11 @@ inspectPng <- function (file)
     {
         # Get the description first, because closing a connection destroys it
         description <- summary(file)$description
-        result <- .Call(C_read_png, .readConnection(file), 0L, 8L)
+        result <- .Call(C_read_png, .readConnection(file), 0L, 8L, FALSE)
         result[] <- description
         return (result)
     }
-    .Call(C_read_png, .checkFile(file), 0L, 8L)
+    .Call(C_read_png, .checkFile(file), 0L, 8L, FALSE)
 }
 
 #' @rdname inspectPng
@@ -104,19 +105,37 @@ print.lodermeta <- function (x, ...)
 #' 8-bit range, i.e. between 0 and 255, or 16-bit range, between 0 and 65535,
 #' depending on the \code{bitdepth} argument. The \code{range},
 #' \code{bitdepth} and (for images with an alpha channel) \code{alpharange}
-#' attributes are set to reflect this. Palette images are expanded to RGBA, and
-#' greyscale or RGB images with a transparent colour key are given an alpha
-#' channel, so that transparency is always represented explicitly.
+#' attributes are set to reflect this. Greyscale or RGB images with a
+#' transparent colour key are given an alpha channel, so that transparency is
+#' always represented explicitly.
 #' 
-#' Alternatively, if \code{native} is \code{TRUE}, the result is a
-#' \code{"nativeRaster"} object: an integer matrix with one element per pixel,
-#' with 8-bit RGBA values packed into each integer. This is R's own internal
-#' representation for bitmap images, which can be drawn efficiently with
-#' \code{\link{rasterImage}} or \code{\link[grid]{grid.raster}}, and is also
-#' returned by \code{\link{dev.capture}}. The \code{channels} attribute
-#' gives the number of channels that the image would have as an array.
+#' Palette images are expanded to colour values, using as few channels as the
+#' palette needs: one if all of its colours are opaque greys, three if they are
+#' opaque but not all grey, and two or four if any are transparent.
 #' 
-#' In either case, attributes specifying the
+#' The form of the result is determined only by the \code{to} argument, and
+#' never by the contents of the file:
+#' \describe{
+#'   \item{\code{"array"}}{An integer-mode array of class \code{"loder"}, as
+#'     described above.}
+#'   \item{\code{"indexed"}}{An integer matrix of 1-based palette indices, of
+#'     class \code{c("indexed","loder")}, with a \code{palette} attribute
+#'     containing the colours. See \code{\link{indexPng}} for details. Palette
+#'     images are read directly, preserving their palette and indices exactly;
+#'     other images are read as arrays and converted with \code{indexPng}, which
+#'     fails if they contain more than 256 distinct colours. The
+#'     \code{bitdepth} argument is not used.}
+#'   \item{\code{"native"}}{A \code{"nativeRaster"} object: an integer matrix
+#'     with one element per pixel, with 8-bit RGBA values packed into each
+#'     integer. This is R's own internal representation for bitmap images,
+#'     which can be drawn efficiently with \code{\link{rasterImage}} or
+#'     \code{\link[grid]{grid.raster}}, and is also returned by
+#'     \code{\link{dev.capture}}. The \code{channels} attribute gives the
+#'     number of channels that the image would have as an array. The
+#'     \code{bitdepth} argument is not used.}
+#' }
+#' 
+#' In all cases, attributes specifying the
 #' background colour, spatial resolution and/or aspect ratio are attached to
 #' the result if this information is stored with the image. Note that the
 #' \code{dpi} and \code{pixdim} attributes give the resolution along the x
@@ -126,15 +145,16 @@ print.lodermeta <- function (x, ...)
 #'   vector containing PNG data, or a \code{\link{connection}} to read PNG
 #'   data from. Connections that are not already open are opened in binary
 #'   mode, and closed again afterwards.
+#' @param to The form of the result: \code{"array"} (the default),
+#'   \code{"indexed"} or \code{"native"}. See Details.
 #' @param bitdepth The bit depth of the result: 8 or 16, or \code{NA} to use
 #'   16 for 16-bit images and 8 otherwise. Images are scaled to the requested
-#'   depth if necessary. Ignored if \code{native} is \code{TRUE}.
-#' @param native Logical value: should the result be a \code{"nativeRaster"}
-#'   object, rather than an array?
+#'   depth if necessary. Only used if \code{to} is \code{"array"}.
 #' @param x An object of class \code{"loder"}.
 #' @param ... Additional arguments (which are ignored).
 #' @return \code{readPng} returns an integer-mode array of class
-#'   \code{"loder"}, or a \code{"nativeRaster"} object. The \code{print}
+#'   \code{"loder"}, an indexed image of class \code{c("indexed","loder")}, or
+#'   a \code{"nativeRaster"} object, according to \code{to}. The \code{print}
 #'   method is called for its side-effect.
 #' 
 #' @examples
@@ -150,9 +170,14 @@ print.lodermeta <- function (x, ...)
 #' # Read a 16-bit image at full precision, or as a native raster for drawing
 #' image16 <- readPng(file.path(path, "basn6a16.png"), bitdepth=16)
 #' range(image16)
-#' raster <- readPng(file.path(path, "basn6a16.png"), native=TRUE)
+#' raster <- readPng(file.path(path, "basn6a16.png"), to="native")
 #' plot(0:1, 0:1, type="n")
 #' rasterImage(raster, 0, 0, 1, 1)
+#' 
+#' # Read a palette image as indices
+#' indices <- readPng(file.path(path, "basn3p04.png"), to="indexed")
+#' print(indices)
+#' attr(indices, "palette")
 #' 
 #' @seealso \code{inspectPng} to read only metadata from the file. In addition,
 #'   the \code{readPNG} function in the venerable \code{png} package offers
@@ -161,14 +186,21 @@ print.lodermeta <- function (x, ...)
 #'   library.
 #' 
 #' @export
-readPng <- function (file, bitdepth = 8L, native = FALSE)
+readPng <- function (file, to = c("array","indexed","native"), bitdepth = 8L)
 {
+    to <- match.arg(to)
     if (!(is.numeric(bitdepth) || is.logical(bitdepth)) || length(bitdepth) != 1L || !(is.na(bitdepth) || bitdepth %in% c(8,16)))
         stop("Bit depth must be 8, 16 or NA")
-    native <- isTRUE(as.logical(native))
+    if (to != "array")
+        bitdepth <- 8L
     if (inherits(file, "connection"))
         file <- .readConnection(file)
-    .Call(C_read_png, .checkFile(file), if (native) 2L else 1L, if (is.na(bitdepth)) 0L else as.integer(bitdepth))
+    
+    # Palette images are read directly as indices; anything else that should be indexed is converted afterwards
+    result <- .Call(C_read_png, .checkFile(file), if (to == "native") 2L else 1L, if (is.na(bitdepth)) 0L else as.integer(bitdepth), to == "indexed")
+    if (to == "indexed" && !isIndexed(result))
+        result <- indexPng(result)
+    return (result)
 }
 
 #' @rdname readPng
@@ -176,8 +208,14 @@ readPng <- function (file, bitdepth = 8L, native = FALSE)
 print.loder <- function (x, ...)
 {
     dim <- dim(x)
-    depth <- if (isTRUE(attr(x,"bitdepth") == 16L)) ", 16-bit" else ""
-    cat(paste0("PNG image array: ", dim[1], " x ", dim[2], " pixels, ", switch(dim[3], "grey", "grey + alpha", "RGB", "RGB + alpha"), depth, "\n"))
+    if (isIndexed(x))
+        type <- paste0("indexed (palette of ", length(attr(x,"palette")), " colours)")
+    else
+    {
+        channels <- if (length(dim) > 2L) dim[3] else 1L
+        type <- paste0(switch(channels, "grey", "grey + alpha", "RGB", "RGB + alpha"), if (isTRUE(attr(x,"bitdepth") == 16L)) ", 16-bit" else "")
+    }
+    cat(paste0("PNG image array: ", dim[1], " x ", dim[2], " pixels, ", type, "\n"))
     invisible(x)
 }
 
@@ -187,9 +225,10 @@ print.loder <- function (x, ...)
 #'
 #' The LodePNG library is used to write a PNG file at the specified path, or
 #' to a connection, or to encode the image in memory as a raw vector. The
-#' source data should be of logical, integer or numeric mode, or a
-#' \code{"nativeRaster"} object such as that returned by
-#' \code{\link{dev.capture}} or \code{readPng(..., native=TRUE)}. Metadata
+#' source data should be of logical, integer or numeric mode, an indexed image
+#' (see \code{\link{indexPng}}), or a \code{"nativeRaster"} object such as
+#' that returned by \code{\link{dev.capture}} or
+#' \code{readPng(..., to="native")}. Metadata
 #' attributes of the image will be stored where applicable, and may be
 #' overwritten using named arguments. Data are quantised to 8 or 16 bits per
 #' sample, according to the \code{bitdepth} attribute, but LodePNG will choose
@@ -205,6 +244,10 @@ print.loder <- function (x, ...)
 #'     range will be clipped. If this is missing, the range is 0 to 1 for
 #'     logical images, and otherwise the range of the finite values in the
 #'     colour (i.e., non-alpha) channels.}
+#'   \item{\code{palette}}{For indexed images only (see
+#'     \code{\link{indexPng}}), a vector of up to 256 colours, in any form
+#'     accepted by \code{\link{col2rgb}}, including an alpha component if
+#'     required.}
 #'   \item{\code{bitdepth}}{The number of bits per sample that the data are
 #'     quantised to: 8 (the default) or 16. Images read with
 #'     \code{\link{readPng}} carry this attribute, so their precision is
@@ -236,6 +279,13 @@ print.loder <- function (x, ...)
 #' Dimensions are always taken from the image, and cannot be modified here.
 #' The \code{range}, \code{alpharange} and \code{bitdepth} attributes are
 #' not used for native rasters, which are always 8-bit.
+#' 
+#' Indexed images, of class \code{"indexed"}, are written as palette images,
+#' with their palette and indices stored exactly as given, at the smallest bit
+#' depth that can hold the indices. A background colour is only stored if it
+#' appears in the palette. Any other image with a \code{palette} attribute is
+#' rejected, to avoid ambiguity; use \code{\link{indexPng}} to create an
+#' indexed image.
 #' 
 #' @param image An array containing the pixel data.
 #' @param file A character string giving the file name to write to, or a
@@ -297,6 +347,17 @@ writePng <- function (image, file = NULL, ..., compression = 4L, interlace = FAL
         metadata[["background"]] <- sprintf("#%02X%02X%02X", rgb[1L], rgb[2L], rgb[3L])
     }
 
+    # Indexed images must have a palette, which is standardised to an integer vector of RGBA values, as expected by the
+    # C code. Any other image with a palette is ambiguous, so it's rejected
+    if (isIndexed(image))
+    {
+        if (is.null(metadata[["palette"]]))
+            stop("Indexed images must have a palette")
+        metadata[["palette"]] <- as.integer(.paletteRgba(metadata[["palette"]]))
+    }
+    else if (!is.null(metadata[["palette"]]))
+        stop("Only indexed images may have a palette: use indexPng() to create one")
+    
     # Standardise text to UTF-8 values named with Latin-1 keywords, as expected by the C code
     text <- metadata[["text"]]
     if (!is.null(text))
@@ -421,10 +482,11 @@ pngDataUri <- function (image, ...)
 #' \code{"raster"} object: a matrix of colour strings, as used by R's graphics
 #' functions. The \code{range} and \code{alpharange} attributes are used to
 #' map values to intensities and opacities, in the same way as
-#' \code{\link{writePng}}. Pixels with a missing value in any channel are
+#' \code{\link{writePng}}, or the \code{palette} attribute for indexed
+#' images. Pixels with a missing value in any channel are
 #' returned as \code{NA}, which R's graphics functions draw as transparent.
 #' 
-#' @param x An object of class \code{"loder"}.
+#' @param x An object of class \code{"loder"}, which may be indexed.
 #' @param ... Additional arguments (which are ignored).
 #' @return A \code{"raster"} object with the same height and width as
 #'   \code{x}.
@@ -434,7 +496,7 @@ pngDataUri <- function (image, ...)
 #' image <- readPng(file.path(path, "basn6a08.png"))
 #' plot(as.raster(image))
 #' 
-#' @seealso \code{\link{as.raster}}, and \code{readPng(..., native=TRUE)} for
+#' @seealso \code{\link{as.raster}}, and \code{readPng(..., to="native")} for
 #'   a faster representation that is better suited to large images.
 #' 
 #' @importFrom grDevices as.raster rgb
@@ -445,10 +507,32 @@ as.raster.loder <- function (x, ...)
     channels <- if (length(dims) == 3L) dims[3] else 1L
     if (length(dims) < 2L || length(dims) > 3L || !(channels %in% 1:4))
         stop("Image must have two or three dimensions, and between 1 and 4 channels")
+    
+    # Indexed images are looked up in the palette, with invalid or missing indices becoming NA
+    if (isIndexed(x))
+    {
+        if (channels != 1L)
+            stop("Indexed images must have a single channel")
+        colours <- .formatPalette(.paletteRgba(attr(x, "palette")))
+        return (as.raster(matrix(colours[as.vector(unclass(x))], dims[1], dims[2])))
+    }
+    
+    as.raster(.colourStrings(x))
+}
+
+# Convert an image array to a matrix of colour strings, using the range and alpha range in the same way as writePng(),
+# with NA for pixels that have a missing value in any channel
+.colourStrings <- function (x)
+{
+    dims <- dim(x)
+    channels <- if (length(dims) == 3L) dims[3] else 1L
+    if (length(dims) < 2L || length(dims) > 3L || !(channels %in% 1:4))
+        stop("Image must have two or three dimensions, and between 1 and 4 channels")
+    if (!(is.numeric(x) || is.logical(x)))
+        stop("Image data must be numeric or logical")
     hasAlpha <- (channels %in% c(2L,4L))
     nColour <- channels - hasAlpha
     data <- array(unclass(x), c(dims[1:2], channels))
-    
     # Use the same range defaults as writePng()
     range <- attr(x, "range")
     if (length(range) != 2L)
@@ -486,5 +570,5 @@ as.raster.loder <- function (x, ...)
     strings <- do.call(rgb, c(colour, list(alpha=alpha)))
     strings[apply(is.na(data), 1:2, any)] <- NA_character_
     
-    as.raster(matrix(strings, dims[1], dims[2]))
+    matrix(strings, dims[1], dims[2])
 }

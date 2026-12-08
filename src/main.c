@@ -243,6 +243,7 @@ typedef struct {
     SEXP file;
     int mode;
     int bitdepth;
+    Rboolean indexed;
 } read_args;
 
 // Modes for read_png(): metadata only, an integer array, or a native raster
@@ -282,20 +283,39 @@ static SEXP read_png_body (void *ptr)
     if (error)
         Rf_error("Failed to read %s: %s", source, lodepng_error_text(error));
     
-    // For greyscale and RGB images, a tRNS chunk defines a colour key: a single colour that is fully transparent. This
-    // isn't known after lodepng_inspect(), which only reads the header, but the chunk must come before the image data,
-    // so we check for it directly. Such images are returned with an alpha channel
-    Rboolean has_key = FALSE;
-    if (info->color.colortype == LCT_GREY || info->color.colortype == LCT_RGB)
+    // Read the metadata chunks that LodePNG understands, without decompressing the image data. The palette and any
+    // transparency information (PLTE and tRNS chunks) must come before the image data, and we need them to decide on
+    // the output format, so when reading pixel data we stop at the first IDAT chunk. (lodepng_decode() resets and
+    // rereads all of this.) When inspecting, all chunks are read; unlike lodepng_decode(), this doesn't validate the
+    // image data, but it does check each metadata chunk
+    const unsigned char *end = png + png_size;
+    for (const unsigned char *chunk = lodepng_chunk_next_const(png, end); chunk < end && !lodepng_chunk_type_equals(chunk, "IEND"); chunk = lodepng_chunk_next_const(chunk, end))
     {
-        const unsigned char *end = png + png_size;
-        for (const unsigned char *chunk = lodepng_chunk_next_const(png, end); chunk < end && !lodepng_chunk_type_equals(chunk, "IDAT") && !lodepng_chunk_type_equals(chunk, "IEND"); chunk = lodepng_chunk_next_const(chunk, end))
+        if (args->mode != READ_METADATA && lodepng_chunk_type_equals(chunk, "IDAT"))
+            break;
+        error = lodepng_inspect_chunk(state, (size_t) (chunk - png), png, png_size);
+        if (error)
+            Rf_error("Failed to read %s: %s", source, lodepng_error_text(error));
+    }
+    
+    // For greyscale and RGB images, a tRNS chunk defines a colour key: a single colour that is fully transparent.
+    // Such images are returned with an alpha channel
+    const Rboolean has_key = (info->color.key_defined != 0);
+    
+    // Palette images are returned as indices if requested, or otherwise with as few channels as the palette needs
+    const Rboolean as_indices = (args->indexed && args->mode == READ_ARRAY && info->color.colortype == LCT_PALETTE);
+    Rboolean palette_grey = TRUE, palette_opaque = TRUE;
+    if (info->color.colortype == LCT_PALETTE)
+    {
+        if (info->color.palette == NULL || info->color.palettesize == 0)
+            Rf_error("Failed to read %s: palette image has no palette", source);
+        for (size_t l=0; l<info->color.palettesize; l++)
         {
-            if (lodepng_chunk_type_equals(chunk, "tRNS"))
-            {
-                has_key = TRUE;
-                break;
-            }
+            const unsigned char *entry = info->color.palette + 4 * l;
+            if (entry[0] != entry[1] || entry[0] != entry[2])
+                palette_grey = FALSE;
+            if (entry[3] != 255)
+                palette_opaque = FALSE;
         }
     }
     
@@ -314,9 +334,12 @@ static SEXP read_png_body (void *ptr)
         channels = (has_key ? 4 : 3);
         break;
         
-        case LCT_PALETTE:
         case LCT_RGBA:
         channels = 4;
+        break;
+        
+        case LCT_PALETTE:
+        channels = (as_indices ? 1 : (palette_grey ? 1 : 3) + (palette_opaque ? 0 : 1));
         break;
         
         default:
@@ -356,6 +379,67 @@ static SEXP read_png_body (void *ptr)
         Rf_setAttrib(image, Rf_install("channels"), PROTECT(Rf_ScalarInteger(channels)));
         UNPROTECT(3);
     }
+    else if (as_indices)
+    {
+        // Decode without colour conversion, so that we get the palette indices, packed at the file's bit depth with
+        // no padding between rows
+        const unsigned bitdepth = info->color.bitdepth;
+        state->decoder.color_convert = 0;
+        error = lodepng_decode(&args->resources.data, &width, &height, state, png, png_size);
+        if (error)
+            Rf_error("Failed to read %s: %s", source, lodepng_error_text(error));
+        free(args->resources.png);
+        args->resources.png = NULL;
+        png = NULL;
+        const unsigned char *data = args->resources.data;
+        
+        // Unpack the indices in R's order, converting to 1-based values
+        PROTECT(image = Rf_allocVector(INTSXP, (R_xlen_t) width * height));
+        int *image_ptr = INTEGER(image);
+        const unsigned mask = (1u << bitdepth) - 1;
+        for (unsigned j=0; j<width; j++)
+        {
+            for (unsigned i=0; i<height; i++)
+            {
+                const size_t pixel = (size_t) i * width + j;
+                unsigned index;
+                if (bitdepth == 8)
+                    index = data[pixel];
+                else
+                {
+                    const size_t bit = pixel * bitdepth;
+                    index = (data[bit >> 3] >> (8 - bitdepth - (bit & 7))) & mask;
+                }
+                *image_ptr++ = (int) index + 1;
+            }
+        }
+        
+        PROTECT(dim = Rf_allocVector(INTSXP,2));
+        INTEGER(dim)[0] = height;
+        INTEGER(dim)[1] = width;
+        Rf_setAttrib(image, R_DimSymbol, dim);
+        
+        PROTECT(class = Rf_allocVector(STRSXP,2));
+        SET_STRING_ELT(class, 0, Rf_mkChar("indexed"));
+        SET_STRING_ELT(class, 1, Rf_mkChar("loder"));
+        Rf_setAttrib(image, R_ClassSymbol, class);
+        
+        // The palette, as colour strings, including alpha only if any entry is transparent
+        const size_t palette_size = info->color.palettesize;
+        SEXP palette = PROTECT(Rf_allocVector(STRSXP, (R_xlen_t) palette_size));
+        char colour[10];
+        for (size_t l=0; l<palette_size; l++)
+        {
+            const unsigned char *entry = info->color.palette + 4 * l;
+            if (palette_opaque)
+                snprintf(colour, sizeof(colour), "#%02X%02X%02X", entry[0], entry[1], entry[2]);
+            else
+                snprintf(colour, sizeof(colour), "#%02X%02X%02X%02X", entry[0], entry[1], entry[2], entry[3]);
+            SET_STRING_ELT(palette, (R_xlen_t) l, Rf_mkChar(colour));
+        }
+        Rf_setAttrib(image, Rf_install("palette"), palette);
+        UNPROTECT(3);
+    }
     else if (args->mode == READ_ARRAY)
     {
         // Set the required colour type and bit depth (8 or 16, or matching the file if zero), and decode the blob.
@@ -373,7 +457,13 @@ static SEXP read_png_body (void *ptr)
         switch (info->color.colortype)
         {
             case LCT_PALETTE:
-            state->info_raw.colortype = LCT_RGBA;
+            switch (channels)
+            {
+                case 1: state->info_raw.colortype = LCT_GREY;        break;
+                case 2: state->info_raw.colortype = LCT_GREY_ALPHA;  break;
+                case 3: state->info_raw.colortype = LCT_RGB;         break;
+                default: state->info_raw.colortype = LCT_RGBA;       break;
+            }
             break;
             
             case LCT_GREY:
@@ -461,16 +551,6 @@ static SEXP read_png_body (void *ptr)
     }
     else
     {
-        // Read the remaining metadata chunks, without decompressing the image data. Unlike lodepng_decode(), this
-        // doesn't validate the image data, but it does check each metadata chunk that LodePNG understands
-        const unsigned char *end = png + png_size;
-        for (const unsigned char *chunk = lodepng_chunk_next_const(png, end); chunk < end && !lodepng_chunk_type_equals(chunk, "IEND"); chunk = lodepng_chunk_next_const(chunk, end))
-        {
-            error = lodepng_inspect_chunk(state, (size_t) (chunk - png), png, png_size);
-            if (error)
-                Rf_error("Failed to read %s: %s", source, lodepng_error_text(error));
-        }
-        
         // We don't need the data, so return the file name with attributes, or NA for raw vectors
         PROTECT(image = (filename == NULL ? Rf_ScalarString(NA_STRING) : Rf_duplicate(args->file)));
         
@@ -493,7 +573,7 @@ static SEXP read_png_body (void *ptr)
         UNPROTECT(7);
     }
     
-    // When inspecting, report any colour key as a hex code. (This is only known after reading the chunks)
+    // When inspecting, report any colour key as a hex code
     if (args->mode == READ_METADATA && info->color.key_defined && colour_to_hex(background, sizeof(background), &info->color, info->color.key_r, info->color.key_g, info->color.key_b))
     {
         Rf_setAttrib(image, Rf_install("colourkey"), PROTECT(Rf_mkString(background)));
@@ -561,13 +641,14 @@ static SEXP read_png_body (void *ptr)
     return image;
 }
 
-SEXP read_png (SEXP file_, SEXP mode_, SEXP bitdepth_)
+SEXP read_png (SEXP file_, SEXP mode_, SEXP bitdepth_, SEXP indexed_)
 {
     // All the work is done by read_png_body(), with C heap memory freed afterwards whether or not an error occurs
     read_args args;
     args.file = file_;
     args.mode = Rf_asInteger(mode_);
     args.bitdepth = Rf_asInteger(bitdepth_);
+    args.indexed = (Rf_asLogical(indexed_) == TRUE);
     if (args.mode < READ_METADATA || args.mode > READ_NATIVE)
         Rf_error("Invalid read mode");
     if (args.bitdepth != 0 && args.bitdepth != 8 && args.bitdepth != 16)
@@ -637,6 +718,24 @@ static SEXP write_png_body (void *ptr)
     if (Rf_xlength(image_) != (R_xlen_t) width * height * (is_native ? 1 : channels))
         Rf_error("Image data length does not match its dimensions");
     
+    // Images with a palette attribute contain palette indices. writePng() standardises the palette to an integer
+    // vector of RGBA values, four per colour
+    SEXP palette = (is_native ? R_NilValue : get_metadata(metadata, "palette"));
+    const Rboolean is_indexed = !Rf_isNull(palette);
+    size_t palette_size = 0;
+    if (is_indexed)
+    {
+        if (TYPEOF(palette) != INTSXP || Rf_xlength(palette) % 4 != 0)
+            Rf_error("Palette must be an integer vector of RGBA values");
+        palette_size = (size_t) Rf_xlength(palette) / 4;
+        if (palette_size < 1 || palette_size > 256)
+            Rf_error("Palette must contain between 1 and 256 colours");
+        if (channels != 1)
+            Rf_error("Indexed images must have a single channel");
+        if (image_type == LGLSXP)
+            Rf_error("Indexed image data must be numeric");
+    }
+    
     unsigned error;
     size_t png_size;
     unsigned char *data;
@@ -656,6 +755,55 @@ static SEXP write_png_body (void *ptr)
             *data_ptr++ = (unsigned char) ((value >> 8) & 0xff);
             *data_ptr++ = (unsigned char) ((value >> 16) & 0xff);
             *data_ptr++ = (unsigned char) ((value >> 24) & 0xff);
+        }
+    }
+    else if (is_indexed)
+    {
+        // Use the smallest bit depth that can hold all the palette indices
+        bitdepth = (palette_size <= 2 ? 1 : (palette_size <= 4 ? 2 : (palette_size <= 16 ? 4 : 8)));
+        
+        // The palette is attached to both the raw and PNG colour modes, and automatic conversion is disabled, so that
+        // the palette and indices are stored exactly as given
+        const int *palette_ptr = INTEGER(palette);
+        for (size_t l=0; l<palette_size; l++)
+        {
+            const int *entry = palette_ptr + 4 * l;
+            for (int c=0; c<4; c++)
+            {
+                if (entry[c] == NA_INTEGER || entry[c] < 0 || entry[c] > 255)
+                    Rf_error("Palette values must be between 0 and 255");
+            }
+            if (lodepng_palette_add(&state->info_raw, entry[0], entry[1], entry[2], entry[3]) || lodepng_palette_add(&state->info_png.color, entry[0], entry[1], entry[2], entry[3]))
+                Rf_error("Failed to store palette");
+        }
+        state->info_raw.colortype = state->info_png.color.colortype = LCT_PALETTE;
+        state->info_raw.bitdepth = state->info_png.color.bitdepth = bitdepth;
+        state->encoder.auto_convert = 0;
+        
+        // Pack the 0-based indices in row-major order, with no padding between rows (as LodePNG expects)
+        png_size = (n_pixels * bitdepth + 7) / 8;
+        data = (unsigned char *) R_alloc(png_size, 1);
+        memset(data, 0, png_size);
+        const double *real_ptr = (image_type == REALSXP ? REAL(image_) : NULL);
+        const int *int_ptr = (image_type == INTSXP ? INTEGER(image_) : NULL);
+        R_xlen_t index = 0;
+        for (unsigned j=0; j<width; j++)
+        {
+            for (unsigned i=0; i<height; i++)
+            {
+                const double value = get_value(real_ptr, int_ptr, index++);
+                if (ISNAN(value) || value < 1.0 || value > (double) palette_size || value != floor(value))
+                    Rf_error("Indexed image values must be whole numbers between 1 and the palette size (%d)", (int) palette_size);
+                const unsigned palette_index = (unsigned) value - 1;
+                const size_t pixel = (size_t) i * width + j;
+                if (bitdepth == 8)
+                    data[pixel] = (unsigned char) palette_index;
+                else
+                {
+                    const size_t bit = pixel * bitdepth;
+                    data[bit >> 3] |= (unsigned char) (palette_index << (8 - bitdepth - (bit & 7)));
+                }
+            }
         }
     }
     else
@@ -775,15 +923,18 @@ static SEXP write_png_body (void *ptr)
         channels = out_channels;
     }
     
-    // Set the final data representation
-    switch (channels)
+    // Set the final data representation (already done for indexed images)
+    if (!is_indexed)
     {
-        case 1: state->info_raw.colortype = LCT_GREY;        break;
-        case 2: state->info_raw.colortype = LCT_GREY_ALPHA;  break;
-        case 3: state->info_raw.colortype = LCT_RGB;         break;
-        case 4: state->info_raw.colortype = LCT_RGBA;        break;
+        switch (channels)
+        {
+            case 1: state->info_raw.colortype = LCT_GREY;        break;
+            case 2: state->info_raw.colortype = LCT_GREY_ALPHA;  break;
+            case 3: state->info_raw.colortype = LCT_RGB;         break;
+            case 4: state->info_raw.colortype = LCT_RGBA;        break;
+        }
+        state->info_raw.bitdepth = bitdepth;
     }
-    state->info_raw.bitdepth = bitdepth;
     
     // Check for a background attribute, which must be of the form "#RRGGBB", and attach it to the state if present
     SEXP background = get_metadata(metadata, "background");
@@ -799,6 +950,25 @@ static SEXP write_png_body (void *ptr)
         state->info_png.background_r = (unsigned) ((background_value & 0xff0000) >> 16);
         state->info_png.background_g = (unsigned) ((background_value & 0x00ff00) >> 8);
         state->info_png.background_b = (unsigned) (background_value & 0x0000ff);
+        
+        // For indexed images, the background must be stored as a palette index, so we look for a matching colour
+        if (is_indexed)
+        {
+            const unsigned char *palette_ptr = state->info_png.color.palette;
+            size_t l;
+            for (l=0; l<palette_size; l++)
+            {
+                if (palette_ptr[4*l] == state->info_png.background_r && palette_ptr[4*l+1] == state->info_png.background_g && palette_ptr[4*l+2] == state->info_png.background_b)
+                    break;
+            }
+            if (l < palette_size)
+                state->info_png.background_r = state->info_png.background_g = state->info_png.background_b = (unsigned) l;
+            else
+            {
+                state->info_png.background_defined = 0;
+                Rf_warning("Background colour %s is not in the palette, so it will not be stored", background_string);
+            }
+        }
     }
     
     // Check for a DPI or aspect ratio attribute (in that order of preference)
@@ -935,7 +1105,7 @@ SEXP base64_encode (SEXP data_, SEXP prefix_)
 }
 
 static R_CallMethodDef callMethods[] = {
-    { "read_png",       (DL_FUNC) &read_png,        3 },
+    { "read_png",       (DL_FUNC) &read_png,        4 },
     { "write_png",      (DL_FUNC) &write_png,       5 },
     { "base64_encode",  (DL_FUNC) &base64_encode,   2 },
     { NULL, NULL, 0 }

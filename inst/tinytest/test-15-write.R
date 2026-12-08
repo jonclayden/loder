@@ -173,10 +173,10 @@ expect_error(writePng(ramp, temp, bitdepth=12), "Bit depth")
 expect_error(writePng(ramp, temp, bitdepth="16"), "Bit depth")
 
 # Native rasters can be written, and round-trip exactly
-native <- readPng(file.path(path, "basn6a08.png"), native=TRUE)
-expect_identical(readPng(writePng(native), native=TRUE), native)
+native <- readPng(file.path(path, "basn6a08.png"), to="native")
+expect_identical(readPng(writePng(native), to="native"), native)
 expect_identical(readPng(writePng(native)), readPng(file.path(path, "basn6a08.png")))
-native <- readPng(file.path(path, "basn2c08.png"), native=TRUE)
+native <- readPng(file.path(path, "basn2c08.png"), to="native")
 expect_identical(attr(inspectPng(writePng(native)),"channels"), 3L)
 expect_error(writePng(native, temp, bitdepth=16), "Native")
 expect_error(writePng(structure(as.numeric(native), dim=dim(native), class="nativeRaster"), temp), "integer")
@@ -197,12 +197,13 @@ image <- readPng(writePng(rgbImage, temp, range=c(0,255)))
 expect_identical(dim(image), c(20L,20L,4L))
 expect_identical(image[5,5,], c(0L,0L,0L,0L))
 expect_identical(image[5,4,4], 255L)
-expect_identical(attr(readPng(temp, native=TRUE),"channels"), 4L)
+expect_identical(attr(readPng(temp, to="native"),"channels"), 4L)
 rgbaImage <- array(255, c(2,2,4))
 rgbaImage[1,2,4] <- NA
 image <- readPng(writePng(rgbaImage, temp, range=c(0,255)))
-expect_identical(c(image[1,2,]), c(0L,0L,0L,0L))
-expect_identical(c(image[2,2,]), rep(255L,4))
+# (This image only contains greys, so it may be read back with two channels rather than four)
+expect_identical(c(image[1,2,]), rep(0L,dim(image)[3]))
+expect_identical(c(image[2,2,]), rep(255L,dim(image)[3]))
 
 # Colour keys are applied when reading 16-bit greyscale images, at either bit depth
 grey16 <- matrix(c(NA, seq(1, 65535, length.out=399)), 20, 20)
@@ -210,3 +211,41 @@ expect_identical(attr(inspectPng(writePng(grey16, temp, range=c(0,65535), bitdep
 image <- readPng(temp, bitdepth=16)
 expect_identical(c(image[1:2,1,]), c(0L,1L, 0L,65535L))
 expect_identical(c(readPng(temp)[1:2,1,2]), c(0L,255L))
+
+# Greyscale images that LodePNG stores with a palette are read back as greyscale
+grey <- matrix(c(0,128,255,0,128,255), 2, 3)
+expect_false(is.null(attr(inspectPng(writePng(grey, temp, range=c(0,255))),"palette")))
+image <- readPng(temp)
+expect_identical(dim(image), c(2L,3L,1L))
+expect_identical(c(image), as.integer(c(grey)))
+
+# Indexed images are written with their palette and indices preserved exactly, at the smallest bit depth
+path <- system.file("extdata", "pngsuite", package="loder")
+for (file in c("basn3p01.png","basn3p02.png","basn3p04.png","basn3p08.png"))
+{
+    indices <- readPng(file.path(path, file), to="indexed")
+    expect_identical(readPng(writePng(indices), to="indexed"), indices, info=file)
+    expect_identical(attr(inspectPng(writePng(indices)),"bitdepth"), attr(inspectPng(file.path(path,file)),"bitdepth"), info=file)
+}
+indices <- readPng(file.path(path, "basn3p04.png"), to="indexed")
+expect_identical(readPng(writePng(indices, interlace=TRUE), to="indexed"), indices)
+# Duplicate palette entries are kept
+expect_identical(c(readPng(writePng(indexPng(matrix(1:4,2,2), palette=c("red","red","blue","blue"))), to="indexed")), 1:4)
+
+# Palettes may use any colour specification, including transparency, and the background must be in the palette
+palette <- c("red", "#00FF0080", "blue")
+indices <- matrix(c(1,2,3,1,1,2), 2, 3)
+image <- readPng(writePng(indexPng(indices, palette), background="blue"), to="indexed")
+expect_identical(c(image), as.integer(c(indices)))
+expect_identical(attr(image,"palette"), c("#FF0000FF","#00FF0080","#0000FFFF"))
+expect_identical(attr(image,"background"), "#0000FF")
+expect_identical(c(readPng(writePng(indexPng(indices, palette)))[2,1,]), c(0L,255L,0L,128L))
+expect_warning(data <- writePng(indexPng(indices, palette), background="white"), "not in the palette")
+expect_null(attr(readPng(data),"background"))
+
+# Only indexed images may have a palette, and invalid ones are rejected by the C code too
+expect_error(writePng(indices, palette=palette), "Only indexed images")
+expect_error(writePng(structure(indices, palette=palette)), "Only indexed images")
+expect_error(writePng(structure(indices*2, palette=palette, class=c("indexed","loder"))), "between 1 and the palette size")
+expect_error(writePng(structure(indices, class=c("indexed","loder"))), "must have a palette")
+expect_error(writePng(structure(array(1,c(2,2,2)), palette=palette, class=c("indexed","loder"))), "single channel")
