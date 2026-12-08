@@ -13,7 +13,7 @@
 #' \code{\link{readPng}} would return by default. For palette images this
 #' depends on the colours in the palette (see \code{\link{readPng}}), and
 #' greyscale or RGB images with a transparent colour key (whose colour is given
-#' by the \code{colourkey} attribute) count as having an alpha channel. Only
+#' by the \code{colkey} attribute) count as having an alpha channel. Only
 #' the file's metadata chunks are read, so this is much faster than
 #' \code{\link{readPng}} for large images, but it follows that problems with
 #' the pixel data will not be detected.
@@ -56,7 +56,7 @@ print.lodermeta <- function (x, ...)
     size <- function (n) switch(which(n>=c(2^30,2^20,2^10,0))[1], paste(round(n/(2^30),2),"GiB"), paste(round(n/(2^20),2),"MiB"), paste(round(n/(2^10),2),"kiB"), paste(n,"B"))
     
     palette <- attr(x, "palette")
-    hasKey <- !is.null(attr(x, "colourkey"))
+    hasKey <- !is.null(attr(x, "colkey"))
     channelString <- switch(attr(x,"channels"), "grey", "grey + alpha", "RGB", "RGB + alpha")
     if (!is.null(palette))
         channelString <- paste0(channelString, " (palette of ", palette, " colours)")
@@ -78,8 +78,8 @@ print.lodermeta <- function (x, ...)
                paste0("- ", attr(x,"height"), " x ", attr(x,"width"), " pixels, ", ifelse(attr(x,"interlaced"),"interlaced, ",""), channelString),
                paste0("- ", depthString, " (uncompressed data size ", size(totalBytes), "; file size is ", size(attr(x,"filesize")), ")"))
     
-    if (!is.null(attr(x, "colourkey")))
-        lines <- c(lines, paste("- Transparent colour key is", attr(x,"colourkey")))
+    if (!is.null(attr(x, "colkey")))
+        lines <- c(lines, paste("- Transparent colour key is", attr(x,"colkey")))
     if (!is.null(attr(x, "background")))
         lines <- c(lines, paste("- Background colour is", attr(x,"background")))
     if (!is.null(attr(x, "pixdim")))

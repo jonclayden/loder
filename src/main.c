@@ -576,7 +576,7 @@ static SEXP read_png_body (void *ptr)
     // When inspecting, report any colour key as a hex code
     if (args->mode == READ_METADATA && info->color.key_defined && colour_to_hex(background, sizeof(background), &info->color, info->color.key_r, info->color.key_g, info->color.key_b))
     {
-        Rf_setAttrib(image, Rf_install("colourkey"), PROTECT(Rf_mkString(background)));
+        Rf_setAttrib(image, Rf_install("colkey"), PROTECT(Rf_mkString(background)));
         UNPROTECT(1);
     }
     

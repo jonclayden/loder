@@ -184,7 +184,7 @@ expect_error(writePng(structure(as.numeric(native), dim=dim(native), class="nati
 # Pixels with a missing value in any channel are written as fully transparent, using a colour key where possible
 grey <- matrix(c(NA, seq(1, 255, length.out=399)), 20, 20)
 metadata <- inspectPng(writePng(grey, temp, range=c(0,255)))
-expect_identical(attr(metadata,"colourkey"), "#000000")
+expect_identical(attr(metadata,"colkey"), "#000000")
 expect_identical(attr(metadata,"channels"), 2L)
 expect_stdout(print(metadata), "grey + alpha (as colour key)", fixed=TRUE)
 expect_stdout(print(metadata), "uncompressed data size 400 B", fixed=TRUE)
