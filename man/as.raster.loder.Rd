@@ -7,7 +7,7 @@
 \method{as.raster}{loder}(x, ...)
 }
 \arguments{
-\item{x}{An object of class \code{"loder"}.}
+\item{x}{An object of class \code{"loder"}, which may be indexed.}
 
 \item{...}{Additional arguments (which are ignored).}
 }
@@ -20,7 +20,8 @@ Convert an image array, as returned by \code{\link{readPng}}, into a
 \code{"raster"} object: a matrix of colour strings, as used by R's graphics
 functions. The \code{range} and \code{alpharange} attributes are used to
 map values to intensities and opacities, in the same way as
-\code{\link{writePng}}. Pixels with a missing value in any channel are
+\code{\link{writePng}}, or the \code{palette} attribute for indexed
+images. Pixels with a missing value in any channel are
 returned as \code{NA}, which R's graphics functions draw as transparent.
 }
 \examples{
@@ -30,6 +31,6 @@ plot(as.raster(image))
 
 }
 \seealso{
-\code{\link{as.raster}}, and \code{readPng(..., native=TRUE)} for
+\code{\link{as.raster}}, and \code{readPng(..., to="native")} for
   a faster representation that is better suited to large images.
 }

@@ -32,9 +32,10 @@ Write a numeric or logical array to a PNG file.
 \details{
 The LodePNG library is used to write a PNG file at the specified path, or
 to a connection, or to encode the image in memory as a raw vector. The
-source data should be of logical, integer or numeric mode, or a
-\code{"nativeRaster"} object such as that returned by
-\code{\link{dev.capture}} or \code{readPng(..., native=TRUE)}. Metadata
+source data should be of logical, integer or numeric mode, an indexed image
+(see \code{\link{indexPng}}), or a \code{"nativeRaster"} object such as
+that returned by \code{\link{dev.capture}} or
+\code{readPng(..., to="native")}. Metadata
 attributes of the image will be stored where applicable, and may be
 overwritten using named arguments. Data are quantised to 8 or 16 bits per
 sample, according to the \code{bitdepth} attribute, but LodePNG will choose
@@ -50,6 +51,10 @@ the image.
     range will be clipped. If this is missing, the range is 0 to 1 for
     logical images, and otherwise the range of the finite values in the
     colour (i.e., non-alpha) channels.}
+  \item{\code{palette}}{For indexed images only (see
+    \code{\link{indexPng}}), a vector of up to 256 colours, in any form
+    accepted by \code{\link{col2rgb}}, including an alpha component if
+    required.}
   \item{\code{bitdepth}}{The number of bits per sample that the data are
     quantised to: 8 (the default) or 16. Images read with
     \code{\link{readPng}} carry this attribute, so their precision is
@@ -81,6 +86,13 @@ transparent colour key rather than a full alpha channel, if it can.
 Dimensions are always taken from the image, and cannot be modified here.
 The \code{range}, \code{alpharange} and \code{bitdepth} attributes are
 not used for native rasters, which are always 8-bit.
+
+Indexed images, of class \code{"indexed"}, are written as palette images,
+with their palette and indices stored exactly as given, at the smallest bit
+depth that can hold the indices. A background colour is only stored if it
+appears in the palette. Any other image with a \code{palette} attribute is
+rejected, to avoid ambiguity; use \code{\link{indexPng}} to create an
+indexed image.
 }
 \examples{
 image <- array(1:256, c(16,16))

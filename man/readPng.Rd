@@ -5,7 +5,7 @@
 \alias{print.loder}
 \title{Read a PNG file}
 \usage{
-readPng(file, bitdepth = 8L, native = FALSE)
+readPng(file, to = c("array", "indexed", "native"), bitdepth = 8L)
 
 \method{print}{loder}(x, ...)
 }
@@ -15,12 +15,12 @@ vector containing PNG data, or a \code{\link{connection}} to read PNG
 data from. Connections that are not already open are opened in binary
 mode, and closed again afterwards.}
 
+\item{to}{The form of the result: \code{"array"} (the default),
+\code{"indexed"} or \code{"native"}. See Details.}
+
 \item{bitdepth}{The bit depth of the result: 8 or 16, or \code{NA} to use
 16 for 16-bit images and 8 otherwise. Images are scaled to the requested
-depth if necessary. Ignored if \code{native} is \code{TRUE}.}
-
-\item{native}{Logical value: should the result be a \code{"nativeRaster"}
-object, rather than an array?}
+depth if necessary. Only used if \code{to} is \code{"array"}.}
 
 \item{x}{An object of class \code{"loder"}.}
 
@@ -28,7 +28,8 @@ object, rather than an array?}
 }
 \value{
 \code{readPng} returns an integer-mode array of class
-  \code{"loder"}, or a \code{"nativeRaster"} object. The \code{print}
+  \code{"loder"}, an indexed image of class \code{c("indexed","loder")}, or
+  a \code{"nativeRaster"} object, according to \code{to}. The \code{print}
   method is called for its side-effect.
 }
 \description{
@@ -42,19 +43,37 @@ output of this function is standardised to an integer-mode array with either
 8-bit range, i.e. between 0 and 255, or 16-bit range, between 0 and 65535,
 depending on the \code{bitdepth} argument. The \code{range},
 \code{bitdepth} and (for images with an alpha channel) \code{alpharange}
-attributes are set to reflect this. Palette images are expanded to RGBA, and
-greyscale or RGB images with a transparent colour key are given an alpha
-channel, so that transparency is always represented explicitly.
+attributes are set to reflect this. Greyscale or RGB images with a
+transparent colour key are given an alpha channel, so that transparency is
+always represented explicitly.
 
-Alternatively, if \code{native} is \code{TRUE}, the result is a
-\code{"nativeRaster"} object: an integer matrix with one element per pixel,
-with 8-bit RGBA values packed into each integer. This is R's own internal
-representation for bitmap images, which can be drawn efficiently with
-\code{\link{rasterImage}} or \code{\link[grid]{grid.raster}}, and is also
-returned by \code{\link{dev.capture}}. The \code{channels} attribute
-gives the number of channels that the image would have as an array.
+Palette images are expanded to colour values, using as few channels as the
+palette needs: one if all of its colours are opaque greys, three if they are
+opaque but not all grey, and two or four if any are transparent.
 
-In either case, attributes specifying the
+The form of the result is determined only by the \code{to} argument, and
+never by the contents of the file:
+\describe{
+  \item{\code{"array"}}{An integer-mode array of class \code{"loder"}, as
+    described above.}
+  \item{\code{"indexed"}}{An integer matrix of 1-based palette indices, of
+    class \code{c("indexed","loder")}, with a \code{palette} attribute
+    containing the colours. See \code{\link{indexPng}} for details. Palette
+    images are read directly, preserving their palette and indices exactly;
+    other images are read as arrays and converted with \code{indexPng}, which
+    fails if they contain more than 256 distinct colours. The
+    \code{bitdepth} argument is not used.}
+  \item{\code{"native"}}{A \code{"nativeRaster"} object: an integer matrix
+    with one element per pixel, with 8-bit RGBA values packed into each
+    integer. This is R's own internal representation for bitmap images,
+    which can be drawn efficiently with \code{\link{rasterImage}} or
+    \code{\link[grid]{grid.raster}}, and is also returned by
+    \code{\link{dev.capture}}. The \code{channels} attribute gives the
+    number of channels that the image would have as an array. The
+    \code{bitdepth} argument is not used.}
+}
+
+In all cases, attributes specifying the
 background colour, spatial resolution and/or aspect ratio are attached to
 the result if this information is stored with the image. Note that the
 \code{dpi} and \code{pixdim} attributes give the resolution along the x
@@ -73,9 +92,14 @@ readPng(data)
 # Read a 16-bit image at full precision, or as a native raster for drawing
 image16 <- readPng(file.path(path, "basn6a16.png"), bitdepth=16)
 range(image16)
-raster <- readPng(file.path(path, "basn6a16.png"), native=TRUE)
+raster <- readPng(file.path(path, "basn6a16.png"), to="native")
 plot(0:1, 0:1, type="n")
 rasterImage(raster, 0, 0, 1, 1)
+
+# Read a palette image as indices
+indices <- readPng(file.path(path, "basn3p04.png"), to="indexed")
+print(indices)
+attr(indices, "palette")
 
 }
 \seealso{

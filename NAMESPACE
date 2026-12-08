@@ -3,9 +3,12 @@
 S3method(as.raster,loder)
 S3method(print,loder)
 S3method(print,lodermeta)
+export(indexPng)
 export(inspectPng)
+export(isIndexed)
 export(pngDataUri)
 export(readPng)
+export(unindexPng)
 export(writePng)
 importFrom(grDevices,
   as.raster,
