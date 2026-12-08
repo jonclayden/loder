@@ -1,8 +1,5 @@
 #define R_NO_REMAP
 
-#include <math.h>
-#include <string.h>
-
 #include <R.h>
 #include <Rinternals.h>
 #include <R_ext/Rdynload.h>
