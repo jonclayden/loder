@@ -7,7 +7,7 @@
 \usage{
 readPng(
   file,
-  to = c("array", "indexed", "native"),
+  to = c("array", "indexed", "native", "asis"),
   bitdepth = 8L,
   recover = FALSE
 )
@@ -21,7 +21,7 @@ data from. Connections that are not already open are opened in binary
 mode, and closed again afterwards.}
 
 \item{to}{The form of the result: \code{"array"} (the default),
-\code{"indexed"} or \code{"native"}. See Details.}
+\code{"indexed"}, \code{"native"} or \code{"asis"}. See Details.}
 
 \item{bitdepth}{The bit depth of the result: 8 or 16, or \code{NA} to use
 16 for 16-bit images and 8 otherwise. Images are scaled to the requested
@@ -61,8 +61,9 @@ Palette images are expanded to colour values, using as few channels as the
 palette needs: one if all of its colours are opaque greys, three if they are
 opaque but not all grey, and two or four if any are transparent.
 
-The form of the result is determined only by the \code{to} argument, and
-never by the contents of the file:
+The form of the result is determined by the \code{to} argument. For the
+first three options it is the same for every file, while the last follows
+the way the image is stored:
 \describe{
   \item{\code{"array"}}{An integer-mode array of class \code{"loder"}, as
     described above.}
@@ -81,6 +82,12 @@ never by the contents of the file:
     \code{\link{dev.capture}}. The \code{channels} attribute gives the
     number of channels that the image would have as an array. The
     \code{bitdepth} argument is not used.}
+  \item{\code{"asis"}}{The form closest to the file's own: an indexed
+    image for palette images, and otherwise an array, with 16-bit values
+    for 16-bit images and 8-bit values for any others. Use
+    \code{\link{isIndexed}} to check which was returned, or call it on the
+    result of \code{\link{inspectPng}} beforehand. The \code{bitdepth}
+    argument is not used.}
 }
 
 In all cases, attributes specifying the

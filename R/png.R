@@ -131,8 +131,9 @@ print.lodermeta <- function (x, ...)
 #' palette needs: one if all of its colours are opaque greys, three if they are
 #' opaque but not all grey, and two or four if any are transparent.
 #' 
-#' The form of the result is determined only by the \code{to} argument, and
-#' never by the contents of the file:
+#' The form of the result is determined by the \code{to} argument. For the
+#' first three options it is the same for every file, while the last follows
+#' the way the image is stored:
 #' \describe{
 #'   \item{\code{"array"}}{An integer-mode array of class \code{"loder"}, as
 #'     described above.}
@@ -151,6 +152,12 @@ print.lodermeta <- function (x, ...)
 #'     \code{\link{dev.capture}}. The \code{channels} attribute gives the
 #'     number of channels that the image would have as an array. The
 #'     \code{bitdepth} argument is not used.}
+#'   \item{\code{"asis"}}{The form closest to the file's own: an indexed
+#'     image for palette images, and otherwise an array, with 16-bit values
+#'     for 16-bit images and 8-bit values for any others. Use
+#'     \code{\link{isIndexed}} to check which was returned, or call it on the
+#'     result of \code{\link{inspectPng}} beforehand. The \code{bitdepth}
+#'     argument is not used.}
 #' }
 #' 
 #' In all cases, attributes specifying the
@@ -176,7 +183,7 @@ print.lodermeta <- function (x, ...)
 #'   data from. Connections that are not already open are opened in binary
 #'   mode, and closed again afterwards.
 #' @param to The form of the result: \code{"array"} (the default),
-#'   \code{"indexed"} or \code{"native"}. See Details.
+#'   \code{"indexed"}, \code{"native"} or \code{"asis"}. See Details.
 #' @param bitdepth The bit depth of the result: 8 or 16, or \code{NA} to use
 #'   16 for 16-bit images and 8 otherwise. Images are scaled to the requested
 #'   depth if necessary. Only used if \code{to} is \code{"array"}.
@@ -220,18 +227,21 @@ print.lodermeta <- function (x, ...)
 #'   library.
 #' 
 #' @export
-readPng <- function (file, to = c("array","indexed","native"), bitdepth = 8L, recover = FALSE)
+readPng <- function (file, to = c("array","indexed","native","asis"), bitdepth = 8L, recover = FALSE)
 {
     to <- match.arg(to)
     if (!(is.numeric(bitdepth) || is.logical(bitdepth)) || length(bitdepth) != 1L || !(is.na(bitdepth) || bitdepth %in% c(8,16)))
         stop("Bit depth must be 8, 16 or NA")
-    if (to != "array")
+    if (to == "asis")
+        bitdepth <- NA
+    else if (to != "array")
         bitdepth <- 8L
     if (inherits(file, "connection"))
         file <- .readConnection(file)
     
-    # Palette images are read directly as indices; anything else that should be indexed is converted afterwards
-    result <- .Call(C_read_png, .checkFile(file), if (to == "native") 2L else 1L, if (is.na(bitdepth)) 0L else as.integer(bitdepth), to == "indexed", isTRUE(as.logical(recover)))
+    # Palette images are read directly as indices (for "indexed" and "asis"); anything else that should be indexed is
+    # converted afterwards, while "asis" leaves other images as arrays at their own bit depth
+    result <- .Call(C_read_png, .checkFile(file), if (to == "native") 2L else 1L, if (is.na(bitdepth)) 0L else as.integer(bitdepth), to %in% c("indexed","asis"), isTRUE(as.logical(recover)))
     if (to == "indexed" && !isIndexed(result))
         result <- indexPng(result)
     return (result)
