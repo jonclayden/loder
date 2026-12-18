@@ -18,6 +18,11 @@
 #' \code{\link{readPng}} for large images, but it follows that problems with
 #' the pixel data will not be detected.
 #' 
+#' The \code{chunks} attribute lists the types of the chunks in the file, in
+#' order, with consecutive repeats (as for image data, which is often split
+#' between several \code{IDAT} chunks) shown once. See \code{\link{scanPng}}
+#' for summarising many files at once.
+#' 
 #' The \code{sigbits} and \code{time} attributes are described under
 #' \code{\link{readPng}}; for this function, significant bit counts are
 #' relative to the file's own bit depth.

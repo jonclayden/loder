@@ -182,6 +182,7 @@ typedef struct {
     LodePNGState state;
     unsigned char *png;
     unsigned char *data;
+    FILE *file;
 } png_resources;
 
 static void init_resources (png_resources *resources)
@@ -189,6 +190,7 @@ static void init_resources (png_resources *resources)
     lodepng_state_init(&resources->state);
     resources->png = NULL;
     resources->data = NULL;
+    resources->file = NULL;
 }
 
 static void cleanup_resources (void *ptr)
@@ -198,6 +200,147 @@ static void cleanup_resources (void *ptr)
     free(resources->png);
     free(resources->data);
     resources->png = resources->data = NULL;
+    if (resources->file != NULL)
+        fclose(resources->file);
+    resources->file = NULL;
+}
+
+// Make sure that the PNG buffer can hold at least the specified number of bytes, returning FALSE on failure
+static Rboolean reserve_png_buffer (png_resources *resources, size_t *capacity, const size_t required)
+{
+    if (required <= *capacity)
+        return TRUE;
+    size_t new_capacity = (*capacity > 0 ? *capacity : 1024);
+    while (new_capacity < required)
+        new_capacity *= 2;
+    unsigned char *buffer = (unsigned char *) realloc(resources->png, new_capacity);
+    if (buffer == NULL)
+        return FALSE;
+    resources->png = buffer;
+    *capacity = new_capacity;
+    return TRUE;
+}
+
+// Read the chunks of a PNG file into memory for metadata purposes, skipping the contents of the image data (IDAT)
+// chunks, which are usually most of the file. These are kept with zero length, so that the chunk structure is
+// preserved. A chunk that is cut off by the end of the file is kept as far as it goes, so that the problem can be
+// reported later. Returns a LodePNG error code
+static unsigned load_metadata (png_resources *resources, const char *filename, size_t *buffer_size, double *file_size)
+{
+    FILE *file = resources->file = fopen(filename, "rb");
+    if (file == NULL)
+        return 78;
+    long size = -1;
+    if (fseek(file, 0, SEEK_END) == 0)
+        size = ftell(file);
+    if (size < 0 || fseek(file, 0, SEEK_SET) != 0)
+        return 78;
+    *file_size = (double) size;
+    
+    // Signature
+    size_t capacity = 0, used = 0;
+    if (!reserve_png_buffer(resources, &capacity, 1024))
+        return 83;
+    used = fread(resources->png, 1, 8, file);
+    
+    // Chunks: each has a length, a type, the data and a CRC
+    unsigned char header[8];
+    while (used >= 8 && fread(header, 1, 8, file) == 8)
+    {
+        const unsigned length = lodepng_chunk_length(header);
+        const Rboolean is_idat = lodepng_chunk_type_equals(header, "IDAT");
+        
+        // Lengths over 2^31-1 are invalid, and will be flagged by LodePNG; we can go no further
+        if (length > 2147483643u)
+        {
+            if (!reserve_png_buffer(resources, &capacity, used + 8))
+                return 83;
+            memcpy(resources->png + used, header, 8);
+            used += 8;
+            break;
+        }
+        
+        if (is_idat && (double) ftell(file) + (double) length + 4.0 > *file_size)
+        {
+            // An IDAT chunk cut off by the end of the file: keep just the header, so that LodePNG sees the problem
+            if (!reserve_png_buffer(resources, &capacity, used + 8))
+                return 83;
+            memcpy(resources->png + used, header, 8);
+            used += 8;
+            break;
+        }
+        else if (is_idat)
+        {
+            // Store an empty IDAT chunk (with a dummy CRC, which is not checked when inspecting), and skip the data
+            if (!reserve_png_buffer(resources, &capacity, used + 12))
+                return 83;
+            memcpy(resources->png + used, header, 8);
+            memset(resources->png + used, 0, 4);
+            memset(resources->png + used + 8, 0, 4);
+            used += 12;
+            if (fseek(file, (long) length + 4, SEEK_CUR) != 0)
+                break;
+        }
+        else
+        {
+            // Store the whole chunk, including its CRC
+            if (!reserve_png_buffer(resources, &capacity, used + 12 + (size_t) length))
+                return 83;
+            memcpy(resources->png + used, header, 8);
+            const size_t n_read = fread(resources->png + used + 8, 1, (size_t) length + 4, file);
+            used += 8 + n_read;
+            if (n_read != (size_t) length + 4 || lodepng_chunk_type_equals(header, "IEND"))
+                break;
+        }
+    }
+    
+    fclose(file);
+    resources->file = NULL;
+    *buffer_size = used;
+    return 0;
+}
+
+// Create a character vector of the types of the chunks in a PNG blob, in order, with consecutive repeats (as with
+// IDAT chunks) collapsed into one. The walk stops at any chunk whose type isn't made of letters, as required
+static SEXP chunk_types (const unsigned char *png, const size_t png_size)
+{
+    const unsigned char *end = png + png_size;
+    R_xlen_t count = 0;
+    SEXP result = R_NilValue;
+    
+    // Two passes: count the chunks, then store their types
+    for (int pass=0; pass<2; pass++)
+    {
+        const unsigned char *previous = NULL;
+        R_xlen_t index = 0;
+        for (const unsigned char *chunk = lodepng_chunk_next_const(png, end); chunk < end && end - chunk >= 8; chunk = lodepng_chunk_next_const(chunk, end))
+        {
+            Rboolean valid = TRUE;
+            for (int i=4; i<8; i++)
+            {
+                const unsigned char c = chunk[i];
+                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')))
+                    valid = FALSE;
+            }
+            if (!valid)
+                break;
+            if (previous == NULL || memcmp(previous + 4, chunk + 4, 4) != 0)
+            {
+                if (pass == 1)
+                    SET_STRING_ELT(result, index, Rf_mkCharLen((const char *) chunk + 4, 4));
+                index++;
+            }
+            previous = chunk;
+        }
+        if (pass == 0)
+        {
+            count = index;
+            result = PROTECT(Rf_allocVector(STRSXP, count));
+        }
+    }
+    
+    UNPROTECT(1);
+    return result;
 }
 
 // Retrieve a named element from a list, or R_NilValue if there isn't one
@@ -308,6 +451,7 @@ static SEXP read_png_body (void *ptr)
     unsigned width, height, channels = 0;
     const unsigned char *png;
     size_t png_size;
+    double file_size = 0.0;
     const char *filename = NULL;
     
     // Use the data in a raw vector directly, or read the file into memory
@@ -315,11 +459,17 @@ static SEXP read_png_body (void *ptr)
     {
         png = RAW(args->file);
         png_size = (size_t) XLENGTH(args->file);
+        file_size = (double) png_size;
     }
     else
     {
         filename = get_filename(args->file);
-        error = lodepng_load_file(&args->resources.png, &png_size, filename);
+        
+        // When only metadata is needed, the image data is skipped
+        if (args->mode == READ_METADATA)
+            error = load_metadata(&args->resources, filename, &png_size, &file_size);
+        else
+            error = lodepng_load_file(&args->resources.png, &png_size, filename);
         if (error)
             Rf_error("Failed to read \"%s\": %s", filename, lodepng_error_text(error));
         png = args->resources.png;
@@ -626,8 +776,9 @@ static SEXP read_png_body (void *ptr)
         Rf_setAttrib(image, Rf_install("height"), PROTECT(Rf_ScalarInteger(height)));
         Rf_setAttrib(image, Rf_install("channels"), PROTECT(Rf_ScalarInteger(channels)));
         Rf_setAttrib(image, Rf_install("bitdepth"), PROTECT(Rf_ScalarInteger(info->color.bitdepth)));
-        Rf_setAttrib(image, Rf_install("filesize"), PROTECT(Rf_ScalarReal((double) png_size)));
+        Rf_setAttrib(image, Rf_install("filesize"), PROTECT(Rf_ScalarReal(file_size)));
         Rf_setAttrib(image, Rf_install("interlaced"), PROTECT(Rf_ScalarLogical(info->interlace_method)));
+        Rf_setAttrib(image, Rf_install("chunks"), PROTECT(chunk_types(png, png_size)));
         
         // If a palette is used, capture the number of colours
         if (info->color.colortype == LCT_PALETTE)
@@ -636,7 +787,7 @@ static SEXP read_png_body (void *ptr)
             UNPROTECT(1);
         }
         
-        UNPROTECT(7);
+        UNPROTECT(8);
     }
     
     // When inspecting, report any colour key as a hex code

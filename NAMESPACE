@@ -8,6 +8,7 @@ export(inspectPng)
 export(isIndexed)
 export(pngDataUri)
 export(readPng)
+export(scanPng)
 export(unindexPng)
 export(writePng)
 importFrom(grDevices,
