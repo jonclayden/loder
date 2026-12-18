@@ -76,7 +76,7 @@ Metadata alone may be read using the `inspectPng` function, which also gives inf
 
 ``` r
 inspectPng(path)
-## PNG file: /private/tmp/claude-501/s/890431795599/scratchpad/lib/loder/extdata/pngsuite/cdfn2c08.png
+## PNG file: /loder/extdata/pngsuite/cdfn2c08.png
 ## - 32 x 8 pixels, RGB
 ## - 8-bit samples (uncompressed data size 768 B; file size is 404 B)
 ## - Aspect ratio is 4 : 1
