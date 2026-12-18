@@ -56,7 +56,8 @@ static unsigned rescale_to_8bit (unsigned value, const unsigned bitdepth)
 // Returns FALSE if the colour can't be converted (e.g. a palette index out of range)
 static Rboolean colour_to_hex (char *buffer, const size_t length, const LodePNGColorMode *mode, const unsigned red, const unsigned green, const unsigned blue)
 {
-    unsigned r, g, b;
+    // 8-bit components; using unsigned char lets the compiler see that each one fits in two hex digits
+    unsigned char r, g, b;
     
     switch (mode->colortype)
     {
@@ -70,14 +71,14 @@ static Rboolean colour_to_hex (char *buffer, const size_t length, const LodePNGC
         
         case LCT_GREY:
         case LCT_GREY_ALPHA:
-        r = g = b = rescale_to_8bit(red, mode->bitdepth);
+        r = g = b = (unsigned char) rescale_to_8bit(red, mode->bitdepth);
         break;
         
         case LCT_RGB:
         case LCT_RGBA:
-        r = rescale_to_8bit(red, mode->bitdepth);
-        g = rescale_to_8bit(green, mode->bitdepth);
-        b = rescale_to_8bit(blue, mode->bitdepth);
+        r = (unsigned char) rescale_to_8bit(red, mode->bitdepth);
+        g = (unsigned char) rescale_to_8bit(green, mode->bitdepth);
+        b = (unsigned char) rescale_to_8bit(blue, mode->bitdepth);
         break;
         
         default:
@@ -300,45 +301,42 @@ static unsigned load_metadata (png_resources *resources, const char *filename, s
     return 0;
 }
 
-// Create a character vector of the types of the chunks in a PNG blob, in order, with consecutive repeats (as with
-// IDAT chunks) collapsed into one. The walk stops at any chunk whose type isn't made of letters, as required
-static SEXP chunk_types (const unsigned char *png, const size_t png_size)
+// Walk the chunks in a PNG blob, counting their types in order, with consecutive repeats (as with IDAT chunks)
+// collapsed into one, and storing them in the result vector if one is given. The walk stops at any chunk whose type
+// isn't made of letters, as required
+static R_xlen_t walk_chunk_types (const unsigned char *png, const size_t png_size, SEXP result)
 {
     const unsigned char *end = png + png_size;
+    const unsigned char *previous = NULL;
     R_xlen_t count = 0;
-    SEXP result = R_NilValue;
-    
-    // Two passes: count the chunks, then store their types
-    for (int pass=0; pass<2; pass++)
+    for (const unsigned char *chunk = lodepng_chunk_next_const(png, end); chunk < end && end - chunk >= 8; chunk = lodepng_chunk_next_const(chunk, end))
     {
-        const unsigned char *previous = NULL;
-        R_xlen_t index = 0;
-        for (const unsigned char *chunk = lodepng_chunk_next_const(png, end); chunk < end && end - chunk >= 8; chunk = lodepng_chunk_next_const(chunk, end))
+        Rboolean valid = TRUE;
+        for (int i=4; i<8; i++)
         {
-            Rboolean valid = TRUE;
-            for (int i=4; i<8; i++)
-            {
-                const unsigned char c = chunk[i];
-                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')))
-                    valid = FALSE;
-            }
-            if (!valid)
-                break;
-            if (previous == NULL || memcmp(previous + 4, chunk + 4, 4) != 0)
-            {
-                if (pass == 1)
-                    SET_STRING_ELT(result, index, Rf_mkCharLen((const char *) chunk + 4, 4));
-                index++;
-            }
-            previous = chunk;
+            const unsigned char c = chunk[i];
+            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')))
+                valid = FALSE;
         }
-        if (pass == 0)
+        if (!valid)
+            break;
+        if (previous == NULL || memcmp(previous + 4, chunk + 4, 4) != 0)
         {
-            count = index;
-            result = PROTECT(Rf_allocVector(STRSXP, count));
+            if (result != R_NilValue)
+                SET_STRING_ELT(result, count, Rf_mkCharLen((const char *) chunk + 4, 4));
+            count++;
         }
+        previous = chunk;
     }
-    
+    return count;
+}
+
+// Create a character vector of the chunk types in a PNG blob, as above: count them first, then store them
+static SEXP chunk_types (const unsigned char *png, const size_t png_size)
+{
+    const R_xlen_t count = walk_chunk_types(png, png_size, R_NilValue);
+    SEXP result = PROTECT(Rf_allocVector(STRSXP, count));
+    walk_chunk_types(png, png_size, result);
     UNPROTECT(1);
     return result;
 }
@@ -496,9 +494,17 @@ static SEXP read_png_body (void *ptr)
     // rereads all of this.) When inspecting, all chunks are read; unlike lodepng_decode(), this doesn't validate the
     // image data, but it does check each metadata chunk
     const unsigned char *end = png + png_size;
-    for (const unsigned char *chunk = lodepng_chunk_next_const(png, end); chunk < end && !lodepng_chunk_type_equals(chunk, "IEND"); chunk = lodepng_chunk_next_const(chunk, end))
+    for (const unsigned char *chunk = lodepng_chunk_next_const(png, end); chunk < end; chunk = lodepng_chunk_next_const(chunk, end))
     {
-        if (args->mode != READ_METADATA && lodepng_chunk_type_equals(chunk, "IDAT"))
+        // A fragment too short to hold a chunk header means the data has been cut off (error 30), and its type can't
+        // be read without going past the end
+        if (end - chunk < 8)
+        {
+            if (!args->recover)
+                Rf_error("Failed to read %s: %s", source, lodepng_error_text(30));
+            break;
+        }
+        if (lodepng_chunk_type_equals(chunk, "IEND") || (args->mode != READ_METADATA && lodepng_chunk_type_equals(chunk, "IDAT")))
             break;
         error = lodepng_inspect_chunk(state, (size_t) (chunk - png), png, png_size);
         if (error && !args->recover)
@@ -1407,8 +1413,13 @@ SEXP base64_encode (SEXP data_, SEXP prefix_)
     if (total_length > 2147483647.0)
         Rf_error("Data is too large to encode as a single string");
     
+    // R_alloc() returns NULL for zero-length requests, which can't be passed to memcpy()
+    if (total_length == 0.0)
+        return Rf_mkString("");
+    
     char *result = R_alloc((size_t) total_length, 1);
-    memcpy(result, prefix, prefix_length);
+    if (prefix_length > 0)
+        memcpy(result, prefix, prefix_length);
     char *ptr = result + prefix_length;
     
     // Encode each complete group of three bytes as four characters

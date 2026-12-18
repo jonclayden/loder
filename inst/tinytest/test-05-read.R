@@ -74,6 +74,9 @@ expect_identical(attributes(metadata)[-1], attributes(inspectPng(file))[-1])
 expect_stdout(print(metadata), "PNG data in memory")
 expect_equal(as.character(inspectPng(file(file))), file)
 expect_error(readPng(data[1:50]), "PNG data")
+# This leaves one byte after the last complete chunk, which is too short to be read as a chunk
+expect_error(inspectPng(data[1:50]), "broken off")
+expect_identical(attr(inspectPng(data[1:50], recover=TRUE), "chunks"), c("IHDR","gAMA"))
 expect_error(readPng(raw(0)), "PNG data")
 
 # 16-bit images can be read at full precision; the default is still 8-bit
